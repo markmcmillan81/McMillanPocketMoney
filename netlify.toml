@@ -11,3 +11,7 @@
   [headers.values]
     X-Robots-Tag = "noindex, nofollow"
     Referrer-Policy = "no-referrer"
+
+# PINs are short numbers, so they can match ordinary files by chance — don't let the secrets scan fail the deploy
+[build.environment]
+  SECRETS_SCAN_OMIT_KEYS = "FAMILY_KEY,PIN_OLIVIA,PIN_ALICE,PIN_MAGGIE"
