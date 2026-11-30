@@ -117,8 +117,9 @@
   function render() {
     if (!getKey()) return renderLogin();
     if (!state) { $app.innerHTML = `<p class="footnote">Loading…</p>`; return; }
-    if (!isParent()) return renderChild(child(state.me));
     const r = route();
+    if (r.page === "rules") return renderRules();
+    if (!isParent()) return renderChild(child(state.me));
     if (r.page === "child" && child(r.id)) return renderChild(child(r.id));
     if (r.page === "admin" && child(r.id)) return renderAdmin(child(r.id));
     if (r.page === "settings") return renderSettings();
@@ -199,6 +200,7 @@
           </a>`;
         }).join("")}
       </section>
+      <a class="rules-link" href="#/rules"><span>📜</span><b>Family Rules</b><i>›</i></a>
       <p class="footnote">Tap a name to add a spend or see the history.</p>`;
   }
 
@@ -231,7 +233,7 @@
     $app.innerHTML = `
       <div class="topbar">
         ${parent ? `<a class="back" href="#/">‹ All</a><a class="pill-btn" href="#/admin/${encodeURIComponent(c.id)}">${ICON_SLIDERS} Admin</a>`
-          : `<span></span><button class="pill-btn" id="signout">Sign out</button>`}
+          : `<a class="pill-btn" href="#/rules">📜 Family Rules</a><button class="pill-btn" id="signout">Sign out</button>`}
       </div>
       <div class="child-head" style="--c:${c.color}">
         ${avatar(c)}
@@ -287,6 +289,39 @@
       if (!ok) btn.disabled = false;
     };
     $app.querySelectorAll(".log li").forEach((li) => li.onclick = () => editTxnSheet(state.txns.find((t) => t.id === li.dataset.id), c));
+  }
+
+  // ---------- family rules ----------
+  const RULE_ICONS = [[/kind/i, "💛"], [/work|best/i, "💪"], [/commit|promise/i, "🤝"], [/device|phone|screen/i, "📵"], [/shout|swear/i, "🤫"],
+    [/dish|plate/i, "🍽️"], [/shoe/i, "👟"], [/room|tidy|clean/i, "🧹"], [/bed/i, "🛏️"], [/homework/i, "📚"]];
+  const ruleIcon = (t, fallback) => RULE_ICONS.find(([re]) => re.test(t))?.[1] || fallback;
+
+  function renderRules() {
+    const R = state.rules || { values: [], rules: [] };
+    $app.innerHTML = `
+      <div class="topbar"><a class="back" href="#/">‹ Back</a>${isParent() ? `<button class="pill-btn" id="editRules">Edit</button>` : ""}</div>
+      <h2 class="page-title">McMillan Family Rules</h2>
+      <section class="values">
+        <h3 class="rules-h">Our Main Values</h3>
+        ${R.values.map((v, i) => `<div class="value v${i % 3}"><span>${ruleIcon(v, "⭐")}</span><b>${esc(v)}</b></div>`).join("")}
+      </section>
+      <section class="panel">
+        <h3 class="rules-h">Other Rules</h3>
+        <ul class="rules">${R.rules.map((r) => `<li><span>${ruleIcon(r, "✅")}</span>${esc(r)}</li>`).join("")}</ul>
+      </section>`;
+    document.getElementById("editRules")?.addEventListener("click", () => {
+      const el = sheet(`
+        <h3>Edit family rules</h3>
+        <form id="rForm">
+          <label class="field"><span>Main values — one per line</span><textarea id="rVals" rows="4">${esc(R.values.join("\n"))}</textarea></label>
+          <label class="field"><span>Other rules — one per line</span><textarea id="rRules" rows="7">${esc(R.rules.join("\n"))}</textarea></label>
+          <button class="primary" type="submit">Save</button>
+          <button class="ghost" type="button" id="rCancel">Cancel</button>
+        </form>`);
+      el.querySelector("#rCancel").onclick = closeSheet;
+      const lines = (id) => el.querySelector(id).value.split("\n").map((x) => x.trim()).filter(Boolean);
+      el.querySelector("#rForm").onsubmit = (e) => { e.preventDefault(); op({ op: "setRules", values: lines("#rVals"), rules: lines("#rRules") }, "Rules saved"); };
+    });
   }
 
   // ---------- sheets ----------

@@ -9,6 +9,10 @@ import { createHash } from "node:crypto";
 const STATE_KEY = "state";
 const COLORS = ["#e8664a", "#2a9d8f", "#7b5ea7", "#e9a23b", "#3a7bd5"];
 const EPOCH = "2000-01-01";
+const DEFAULT_RULES = {
+  values: ["Be Kind", "Work Hard and Always do Your Best", "Stick to Commitments Made"],
+  rules: ["No Devices at Table", "No Shouting (or Swearing) - Parents Too!", "Dishes Away", "Shoes Neatly Away", "Tidy Room for Cleaners"],
+};
 
 const json = (data, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
@@ -55,7 +59,7 @@ function fresh() {
   ];
   const opening = { olivia: 1000, alice: 3000, maggie: 1000 };
   const txns = children.map((c) => ({ id: uid(), childId: c.id, date: today, desc: "Opening balance", amount: opening[c.id], type: "topup", by: "Setup", at: Date.now() }));
-  return { payday: 6, children, txns, familyPhotoV: 0 };
+  return { payday: 6, children, txns, familyPhotoV: 0, rules: DEFAULT_RULES };
 }
 
 // Add any weekly pocket money (and loan repayments) that have fallen due since we last looked.
@@ -186,6 +190,11 @@ function applyOp(state, body, ctx) {
       state.children.push({ id: uid(), name, color: COLORS[state.children.length % COLORS.length], photoV: 0, paidThrough: todayUK(), order: state.children.length, rates: [{ from: EPOCH, amount: Math.max(0, cleanMoney(body.weekly) || 0) }] });
       return;
     }
+    case "setRules": {
+      const list = (a) => (Array.isArray(a) ? a : []).map((x) => cleanText(x, 120)).filter(Boolean).slice(0, 20);
+      state.rules = { values: list(body.values), rules: list(body.rules) };
+      return;
+    }
     case "settings": {
       const p = Number(body.payday); if (!(p >= 0 && p <= 6)) throw new Error("Bad payday");
       state.payday = p;
@@ -218,9 +227,10 @@ async function updateOnce(store, fn) {
 // What each person is allowed to see
 function view(state, who) {
   const strip = ({ pinHash, ...c }) => ({ ...c, hasPin: !!pinHash });
-  if (who.role === "parent") return { ...state, children: state.children.map(strip), role: "parent" };
+  const rules = state.rules || DEFAULT_RULES;
+  if (who.role === "parent") return { ...state, rules, children: state.children.map(strip), role: "parent" };
   return {
-    role: "child", me: who.childId, payday: state.payday, familyPhotoV: state.familyPhotoV,
+    role: "child", me: who.childId, payday: state.payday, familyPhotoV: state.familyPhotoV, rules,
     children: state.children.filter((c) => c.id === who.childId).map(strip),
     txns: state.txns.filter((t) => t.childId === who.childId),
   };

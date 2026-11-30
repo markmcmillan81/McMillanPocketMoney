@@ -187,3 +187,21 @@ a.pill-btn { text-decoration: none; color: inherit; display: inline-flex; align-
 .admin-links span { flex: 1; display: flex; flex-direction: column; }
 .admin-links em { font-style: normal; font-size: 13px; color: var(--muted); }
 .admin-links i { font-style: normal; color: #cfc4b6; font-size: 24px; }
+
+/* ---------- family rules ---------- */
+.rules-link { display: flex; align-items: center; gap: 12px; margin-top: 14px; padding: 16px 18px; border-radius: var(--radius); background: #2b2521; color: #fff; text-decoration: none; box-shadow: var(--shadow); }
+.rules-link span { font-size: 26px; }
+.rules-link b { flex: 1; font: 600 20px Fredoka, sans-serif; }
+.rules-link i { font-style: normal; font-size: 26px; opacity: .6; }
+.topbar .pill-btn + .pill-btn { margin-left: 8px; }
+.rules-h { font-size: 15px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 12px; }
+.values { margin-bottom: 18px; }
+.value { display: flex; align-items: center; gap: 14px; padding: 18px; border-radius: var(--radius); color: #fff; margin-bottom: 10px; box-shadow: var(--shadow); }
+.value span { font-size: 30px; width: 48px; height: 48px; display: grid; place-items: center; background: rgba(255,255,255,.22); border-radius: 50%; flex: none; }
+.value b { font: 600 21px/1.2 Fredoka, sans-serif; }
+.value.v0 { background: #e8664a; } .value.v1 { background: #2a9d8f; } .value.v2 { background: #7b5ea7; }
+.rules { list-style: none; padding: 0; margin: 0; }
+.rules li { display: flex; align-items: center; gap: 14px; padding: 13px 0; border-bottom: 1px solid var(--line); font-weight: 700; font-size: 17px; }
+.rules li:last-child { border-bottom: 0; }
+.rules li span { font-size: 24px; width: 34px; text-align: center; flex: none; }
+.field textarea { width: 100%; padding: 13px 14px; border-radius: 14px; border: 2px solid var(--line); background: #fffdf9; font: inherit; font-size: 16px; outline: none; resize: vertical; }
