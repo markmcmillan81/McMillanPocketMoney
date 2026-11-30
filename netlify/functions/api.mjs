@@ -245,7 +245,7 @@ function view(state, who) {
 
 // ---- sign-in: five people on the front page; Mum and Dad share the family PIN, each child has their own ----
 const PARENTS = { dad: "Dad", mum: "Mum" };
-const MAX_TRIES = 8, LOCK_MS = 15 * 60 * 1000;
+const MAX_TRIES = 5, LOCK_MS = 15 * 60 * 1000;
 async function signIn(store, user, pin, familyKey) {
   if (!user || !/^[\w-]{1,40}$/.test(user)) return { error: "Pick who you are", status: 401 };
   const failKey = "fails/" + user;

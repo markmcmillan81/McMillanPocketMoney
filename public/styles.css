@@ -242,3 +242,8 @@ a.pill-btn { text-decoration: none; color: inherit; display: inline-flex; align-
 .key.del { background: transparent; box-shadow: none; font-size: 28px; color: var(--muted); }
 .key.ok { background: var(--c, var(--accent)); color: #fff; }
 .icon-btn.switch { width: auto; padding: 0 14px; border-radius: 999px; font-weight: 800; font-size: 14px; }
+.weeks { display: flex; align-items: center; gap: 8px; }
+.weeks input { flex: 1; min-width: 0; }
+.weeks b { color: var(--muted); font-size: 15px; }
+.linkish { display: block; width: 100%; text-align: center; padding: 6px; margin-bottom: 8px; color: var(--c, var(--accent)); font-weight: 800; font-size: 14px; }
+.loan-btn { margin: -4px 0 16px; background: #fff; box-shadow: var(--shadow); }

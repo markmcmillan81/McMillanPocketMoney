@@ -308,6 +308,9 @@
       </form>` : ""}
 
       ${loanCard(c)}
+      ${parent ? (c.loan && loanInfo(c.loan).remaining > 0
+        ? `<button class="ghost loan-btn" id="editLoanBtn">Edit ${esc(c.name)}'s loan</button>`
+        : `<button class="ghost loan-btn" id="addLoanBtn">+ Add a loan for ${esc(c.name)}</button>`) : ""}
 
       <section class="panel">
         <h3>History</h3>
@@ -341,6 +344,8 @@
       if (!ok) btn.disabled = false;
     };
     $app.querySelectorAll(".log li").forEach((li) => li.onclick = () => editTxnSheet(state.txns.find((t) => t.id === li.dataset.id), c));
+    document.getElementById("addLoanBtn")?.addEventListener("click", () => loanSheet(c, false));
+    document.getElementById("editLoanBtn")?.addEventListener("click", () => loanSheet(c, true));
   }
 
   // ---------- family rules ----------
@@ -458,7 +463,7 @@
           ${li.remaining > 0 ? `<button class="ghost" id="extraPay">Record an extra payment</button>` : ""}
           <button class="danger" id="delLoan">Remove loan</button>`
         : `<p class="muted small" style="margin-top:0">No loan. Set one up and the weekly repayment comes out of pocket money automatically.</p>
-          <button class="ghost" id="newLoan">Set up a loan</button>`}
+          <button class="ghost" id="newLoan">+ Add a loan</button>`}
       </section>
 
       <section class="panel" style="--c:${c.color}">
@@ -506,78 +511,106 @@
   // count paydays from a date up to today (repayments that fell due before the app)
   const paydaysSince = (start) => { let n = 0; for (let d = start; d <= todayISO(); d = addDays(d, 1)) if (new Date(d + "T12:00:00Z").getUTCDay() === state.payday) n++; return n; };
 
+  // Loan form. Simple: amount + how many weeks (equal weekly repayments).
+  // Advanced: several repayment stages, with anything left over taken as a balloon.
   function loanSheet(c, editing) {
     const L = editing ? c.loan : null;
     const prePaid = L ? L.payments.filter((p) => p.scheduled && !p.txnId).length : 0;
-    const stages = L ? L.stages.map((s) => ({ ...s })) : [{ count: "", amount: "" }];
+    let advanced = !!L && (L.stages.length > 1 || L.stages[0].count * L.stages[0].amount < L.principal);
+    const stages = L ? L.stages.map((st) => ({ count: String(st.count), amount: (st.amount / 100).toFixed(2) })) : [{ count: "", amount: "" }];
     const el = sheet(`
       <h3>${L ? "Edit loan" : `New loan for ${esc(c.name)}`}</h3>
       <form id="loanForm">
-        <label class="field"><span>What's it for? (optional)</span><input id="lNote" maxlength="60" placeholder="e.g. New phone" value="${esc(L?.note || "")}"></label>
         <div class="row">
           <label class="field"><span>Amount borrowed</span><div class="money"><input id="lAmt" inputmode="decimal" placeholder="100.00" required value="${L ? (L.principal / 100).toFixed(2) : ""}"></div></label>
-          <label class="field"><span>Date borrowed</span><input id="lBorrowed" type="date" value="${L?.borrowed || todayISO()}"></label>
+          <label class="field simple-only"><span>Pay back over</span><div class="weeks"><input id="lWeeks" inputmode="numeric" placeholder="10" value="${L && !advanced ? L.stages[0].count : ""}"><b>weeks</b></div></label>
         </div>
-        <label class="field"><span>First repayment (taken each ${DAYS[state.payday]})</span><input id="lStart" type="date" value="${L?.start || nextPayday()}" required></label>
-        <div class="field"><span>Repayment term</span><div id="stages"></div>
-          <button type="button" class="ghost small-btn" id="addStage">+ Add another stage</button></div>
-        <label class="field"><span>Repayments made before the app</span><input id="lPaid" inputmode="numeric" value="${L ? prePaid : 0}"></label>
+        <label class="field"><span>What's it for? (optional)</span><input id="lNote" maxlength="60" placeholder="e.g. New phone" value="${esc(L?.note || "")}"></label>
+        <label class="field"><span>First repayment (taken from pocket money each ${DAYS[state.payday]})</span><input id="lStart" type="date" value="${L?.start || nextPayday()}" required></label>
+        <div class="adv-only">
+          <label class="field"><span>Date borrowed</span><input id="lBorrowed" type="date" value="${L?.borrowed || todayISO()}"></label>
+          <div class="field"><span>Repayment stages</span><div id="stages"></div>
+            <button type="button" class="ghost small-btn" id="addStage">+ Add another stage</button></div>
+          <label class="field"><span>Repayments already made before the app</span><input id="lPaid" inputmode="numeric" value="${prePaid}"></label>
+        </div>
         <div class="preview" id="lPreview"></div>
-        <button class="primary" type="submit">${L ? "Save loan" : "Create loan"}</button>
+        <button type="button" class="linkish" id="toggleAdv"></button>
+        <button class="primary" type="submit">${L ? "Save loan" : "Add loan"}</button>
         <button class="ghost" type="button" id="lCancel">Cancel</button>
       </form>`, c.color);
 
-    const $st = el.querySelector("#stages");
+    const $ = (q) => el.querySelector(q);
     let paidTouched = !!L;
+    const pastPaydays = (start) => (start && start <= todayISO() ? paydaysSince(start) : 0);
     const drawStages = () => {
-      $st.innerHTML = stages.map((st, i) => `
+      $("#stages").innerHTML = stages.map((st, i) => `
         <div class="stage">
           <span class="stage-n">${i + 1}</span>
           <input data-i="${i}" data-k="count" inputmode="numeric" placeholder="weeks" value="${st.count}">
           <span>weeks at</span>
-          <div class="money"><input data-i="${i}" data-k="amount" inputmode="decimal" placeholder="0.00" value="${st.amount === "" ? "" : typeof st.amount === "number" ? (st.amount / 100).toFixed(2) : st.amount}"></div>
+          <div class="money"><input data-i="${i}" data-k="amount" inputmode="decimal" placeholder="0.00" value="${st.amount}"></div>
           ${stages.length > 1 ? `<button type="button" class="x" data-del="${i}">✕</button>` : `<i></i>`}
         </div>`).join("");
-      $st.querySelectorAll("input").forEach((inp) => inp.addEventListener("input", () => { stages[inp.dataset.i][inp.dataset.k] = inp.dataset.k === "count" ? inp.value : inp.value; preview(); }));
-      $st.querySelectorAll("[data-del]").forEach((b) => b.onclick = () => { stages.splice(+b.dataset.del, 1); drawStages(); preview(); });
+      $("#stages").querySelectorAll("input").forEach((inp) => inp.addEventListener("input", () => { stages[inp.dataset.i][inp.dataset.k] = inp.value; preview(); }));
+      $("#stages").querySelectorAll("[data-del]").forEach((b) => b.onclick = () => { stages.splice(+b.dataset.del, 1); drawStages(); preview(); });
     };
-    const read = () => ({
-      principal: toPence(el.querySelector("#lAmt").value),
-      start: el.querySelector("#lStart").value,
-      borrowed: el.querySelector("#lBorrowed").value,
-      note: el.querySelector("#lNote").value,
-      stages: stages.map((st) => ({ count: parseInt(st.count, 10), amount: typeof st.amount === "number" ? st.amount : toPence(st.amount) })).filter((st) => st.count > 0 && st.amount > 0),
-      paidCount: parseInt(el.querySelector("#lPaid").value, 10) || 0,
-    });
+    const setMode = () => {
+      el.querySelectorAll(".adv-only").forEach((x) => x.classList.toggle("hidden", !advanced));
+      el.querySelectorAll(".simple-only").forEach((x) => x.classList.toggle("hidden", advanced));
+      $("#toggleAdv").textContent = advanced ? "← Simple: equal weekly repayments" : "Advanced: different stages or a balloon payment";
+      preview();
+    };
+    const read = () => {
+      const principal = toPence($("#lAmt").value);
+      const start = $("#lStart").value;
+      if (!advanced) {
+        const weeks = parseInt($("#lWeeks").value, 10);
+        const per = principal > 0 && weeks > 0 ? Math.ceil(principal / weeks) : 0;
+        return { principal, start, note: $("#lNote").value, borrowed: L?.borrowed || todayISO(), stages: per ? [{ count: weeks, amount: per }] : [], paidCount: L ? prePaid : pastPaydays(start) };
+      }
+      return {
+        principal, start, note: $("#lNote").value, borrowed: $("#lBorrowed").value,
+        stages: stages.map((st) => ({ count: parseInt(st.count, 10), amount: toPence(st.amount) })).filter((st) => st.count > 0 && st.amount > 0),
+        paidCount: parseInt($("#lPaid").value, 10) || 0,
+      };
+    };
     const preview = () => {
-      // suggest how many repayments fell due before today, from the first repayment date
-      if (!paidTouched) el.querySelector("#lPaid").value = el.querySelector("#lStart").value ? paidaysSafe(el.querySelector("#lStart").value) : 0;
-      const d = read(); const $p = el.querySelector("#lPreview");
-      if (!(d.principal > 0) || !d.stages.length || !d.start) { $p.innerHTML = `<span class="muted">Fill in the amount and at least one stage.</span>`; return; }
+      if (advanced && !paidTouched) $("#lPaid").value = pastPaydays($("#lStart").value);
+      const d = read(); const $p = $("#lPreview");
+      if (!(d.principal > 0) || !d.stages.length || !d.start) { $p.innerHTML = `<span class="muted">${advanced ? "Fill in the amount and at least one stage." : "Enter the amount and how many weeks."}</span>`; return; }
+      let day = d.start; while (new Date(day + "T12:00:00Z").getUTCDay() !== state.payday) day = addDays(day, 1);
       const weeks = d.stages.reduce((s, x) => s + x.count, 0);
       const covered = d.stages.reduce((s, x) => s + x.count * x.amount, 0);
-      // walk the paydays to find the end date
-      let day = d.start; while (new Date(day + "T12:00:00Z").getUTCDay() !== state.payday) day = addDays(day, 1);
-      const lastWeekly = addDays(day, 7 * (weeks - 1));
       const balloon = d.principal - covered;
-      $p.innerHTML = balloon > 0
-        ? `${weeks} weekly repayments (${gbp(covered)}), ending ${longDate(lastWeekly)}<br><b>Balloon: ${gbp(balloon)} on ${longDate(addDays(lastWeekly, 7))}</b>`
-        : `${weeks} weekly repayments ending ${longDate(lastWeekly)} — no balloon${balloon < 0 ? ` (last payment is smaller, as the loan is cleared early)` : ""}.`;
+      const lastWeekly = addDays(day, 7 * (weeks - 1));
+      if (!advanced) {
+        const per = d.stages[0].amount, last = d.principal - per * (weeks - 1);
+        $p.innerHTML = `<b>${gbp(per)} a week</b> for ${weeks} weeks, ${longDate(day)} to ${longDate(lastWeekly)}${last !== per ? `<br><span class="muted">Last payment ${gbp(last)} to make it exact.</span>` : ""}`;
+      } else {
+        $p.innerHTML = balloon > 0
+          ? `${weeks} weekly repayments (${gbp(covered)}), ending ${longDate(lastWeekly)}<br><b>Balloon: ${gbp(balloon)} on ${longDate(addDays(lastWeekly, 7))}</b>`
+          : `${weeks} weekly repayments ending ${longDate(lastWeekly)} — no balloon.`;
+      }
       if (d.paidCount) $p.innerHTML += `<br><span class="muted">${d.paidCount} repayment${d.paidCount > 1 ? "s" : ""} counted as already paid.</span>`;
     };
-    const paidaysSafe = (start) => (start <= todayISO() ? paydaysSince(start) : 0);
-    drawStages(); preview();
-    el.querySelector("#lPaid").addEventListener("input", () => { paidTouched = true; preview(); });
-    ["#lAmt", "#lStart"].forEach((id) => el.querySelector(id).addEventListener("input", preview));
-    el.querySelector("#lStart").addEventListener("change", preview);
-    el.querySelector("#addStage").onclick = () => { stages.push({ count: "", amount: "" }); drawStages(); preview(); };
-    el.querySelector("#lCancel").onclick = closeSheet;
-    el.querySelector("#loanForm").onsubmit = (e) => {
+    drawStages(); setMode();
+    $("#lPaid").addEventListener("input", () => { paidTouched = true; preview(); });
+    ["#lAmt", "#lWeeks", "#lStart"].forEach((id) => { $(id).addEventListener("input", preview); $(id).addEventListener("change", preview); });
+    $("#addStage").onclick = () => { stages.push({ count: "", amount: "" }); drawStages(); preview(); };
+    $("#toggleAdv").onclick = () => {
+      advanced = !advanced;
+      // carry the simple plan into the stage editor
+      if (advanced && $("#lWeeks").value && !stages[0].count) { const d0 = { principal: toPence($("#lAmt").value), weeks: parseInt($("#lWeeks").value, 10) };
+        if (d0.principal > 0 && d0.weeks > 0) { stages[0] = { count: String(d0.weeks), amount: (Math.ceil(d0.principal / d0.weeks) / 100).toFixed(2) }; drawStages(); } }
+      setMode();
+    };
+    $("#lCancel").onclick = closeSheet;
+    $("#loanForm").onsubmit = (e) => {
       e.preventDefault();
       const d = read();
       if (!(d.principal > 0)) return toast("Enter the amount borrowed");
-      if (!d.stages.length) return toast("Add at least one repayment stage");
-      op({ op: "setLoan", childId: c.id, ...d, keepPayments: !!L }, L ? "Loan updated" : "Loan set up");
+      if (!d.stages.length) return toast(advanced ? "Add at least one repayment stage" : "How many weeks to pay it back?");
+      op({ op: "setLoan", childId: c.id, ...d, keepPayments: !!L }, L ? "Loan updated" : `Loan added for ${c.name}`);
     };
   }
 
