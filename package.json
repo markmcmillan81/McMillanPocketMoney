@@ -1,0 +1,12 @@
+{
+  "name": "mcmillan-pocket-money",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "local": "node tools/local-server.mjs",
+    "dev": "netlify dev"
+  },
+  "dependencies": {
+    "@netlify/blobs": "^11.1.9"
+  }
+}
