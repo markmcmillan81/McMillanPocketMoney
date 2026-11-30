@@ -36,12 +36,19 @@ function instalment(L, n, remaining) {
   for (const st of L.stages) { if (i < st.count) return Math.min(st.amount, remaining); i -= st.count; }
   return remaining; // balloon
 }
-function buildLoan({ principal, start, stages, paidCount = 0 }) {
-  const L = { principal, start, stages, payments: [], createdAt: Date.now() };
+// How many paydays from the first repayment up to today (used for loans that started before the app)
+function paydaysSince(start, payday, today = todayUK()) {
+  let n = 0;
+  for (let d = start; d <= today; d = addDays(d, 1)) if (weekday(d) === payday) n++;
+  return n;
+}
+function buildLoan({ principal, start, stages, paidCount = 0, note = "", borrowed = "", keep = [] }) {
+  const L = { principal, start, stages, note, borrowed, payments: [], createdAt: Date.now() };
   for (let n = 0; n < paidCount; n++) {
     const rem = principal - loanPaid(L); if (rem <= 0) break;
     L.payments.push({ date: addDays(start, 7 * n), amount: instalment(L, n, rem), scheduled: true, txnId: null, note: "Paid before the app" });
   }
+  L.payments.push(...keep); // repayments already recorded in the app stay as they were
   return L;
 }
 
@@ -50,9 +57,10 @@ function fresh() {
   const today = todayUK();
   const kid = (i, name, rates, extra = {}) => ({ id: name.toLowerCase(), name, color: COLORS[i], photoV: 0, paidThrough: today, order: i, rates, ...extra });
   const children = [
-    // Olivia: £13 a week; borrowed £100 — £6 a week for 10 weeks (all paid by 28 Nov 2026), then £1 a week for 16 weeks, then the balloon
+    // Olivia: £13 a week; borrowed £100 — £6 a week for 10 weeks from the first Saturday after 1 Oct 2026, then £1 a week for 16 weeks, then the balloon.
+    // Repayments that fell due before the app started are counted as already paid.
     kid(0, "Olivia", [{ from: EPOCH, amount: 1300 }], {
-      loan: buildLoan({ principal: 10000, start: "2026-09-26", stages: [{ count: 10, amount: 600 }, { count: 16, amount: 100 }], paidCount: 10 }),
+      loan: buildLoan({ principal: 10000, borrowed: "2026-10-01", start: "2026-10-03", stages: [{ count: 10, amount: 600 }, { count: 16, amount: 100 }], paidCount: paydaysSince("2026-10-03", 6, today) }),
     }),
     kid(1, "Alice", [{ from: EPOCH, amount: 800 }, { from: "2027-06-19", amount: 1300 }]),
     kid(2, "Maggie", [{ from: EPOCH, amount: 500 }]),
@@ -165,8 +173,13 @@ function applyOp(state, body, ctx) {
       const stages = (body.stages || []).map((s) => ({ count: Math.round(Number(s.count)), amount: cleanMoney(s.amount) }))
         .filter((s) => s.count > 0 && s.amount > 0);
       if (!stages.length) throw new Error("Add at least one repayment stage");
-      const paidCount = Math.max(0, Math.round(Number(body.paidCount) || 0));
-      c.loan = buildLoan({ principal, start: date(body.start), stages, paidCount });
+      if (stages.length > 10) throw new Error("Too many stages");
+      const paidCount = Math.max(0, Math.min(520, Math.round(Number(body.paidCount) || 0)));
+      // when editing, keep repayments already taken in the app (and extra payments); rebuild only the pre-app ones
+      const keep = body.keepPayments && c.loan ? c.loan.payments.filter((p) => p.txnId || !p.scheduled) : [];
+      const borrowed = isDate(body.borrowed) ? body.borrowed : "";
+      c.loan = buildLoan({ principal, start: date(body.start), stages, paidCount, note: cleanText(body.note, 60), borrowed, keep });
+      if (loanPaid(c.loan) > principal) throw new Error("Repayments already made are more than the loan");
       return;
     }
     case "loanPayment": {

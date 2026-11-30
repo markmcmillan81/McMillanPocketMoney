@@ -205,3 +205,14 @@ a.pill-btn { text-decoration: none; color: inherit; display: inline-flex; align-
 .rules li:last-child { border-bottom: 0; }
 .rules li span { font-size: 24px; width: 34px; text-align: center; flex: none; }
 .field textarea { width: 100%; padding: 13px 14px; border-radius: 14px; border: 2px solid var(--line); background: #fffdf9; font: inherit; font-size: 16px; outline: none; resize: vertical; }
+
+/* ---------- loan form ---------- */
+.stage { display: grid; grid-template-columns: 24px 70px auto 1fr 30px; align-items: center; gap: 8px; margin-bottom: 8px; }
+.stage-n { width: 24px; height: 24px; border-radius: 50%; background: var(--c, var(--accent)); color: #fff; font-weight: 800; font-size: 13px; display: grid; place-items: center; }
+.stage > span:not(.stage-n) { font-size: 14px; color: var(--muted); font-weight: 700; white-space: nowrap; }
+.stage input { width: 100%; padding: 11px 10px; border-radius: 12px; border: 2px solid var(--line); background: #fffdf9; font-size: 16px; outline: none; }
+.stage .money input { padding-left: 26px; }
+.stage .money::before { left: 10px; font-size: 15px; }
+.stage .x { width: 30px; height: 30px; border-radius: 50%; background: #f3ece1; color: var(--muted); font-size: 13px; }
+.small-btn { padding: 10px; margin-top: 0; font-size: 14px; }
+.preview { background: #fff; border-radius: 14px; padding: 12px 14px; font-size: 14px; line-height: 1.5; margin: 4px 0 12px; border: 2px dashed var(--line); }

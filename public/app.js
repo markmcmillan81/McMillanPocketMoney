@@ -212,7 +212,7 @@
     if (li.remaining <= 0) return `<section class="panel loan" style="--c:${c.color}"><h3>Loan paid off 🎉</h3><p class="muted">${gbp(c.loan.principal)} fully repaid.</p></section>`;
     const runs = planRuns(li.plan);
     return `<section class="panel loan" style="--c:${c.color}">
-      <div class="loan-top"><h3>Loan</h3><div><b>${gbp(li.remaining)}</b> <span class="muted">left of ${gbp(c.loan.principal)}</span></div></div>
+      <div class="loan-top"><h3>Loan${c.loan.note ? ` · ${esc(c.loan.note)}` : ""}</h3><div><b>${gbp(li.remaining)}</b> <span class="muted">left of ${gbp(c.loan.principal)}</span></div></div>
       <div class="bar"><i style="width:${pct}%"></i></div>
       <ul class="plan">
         ${runs.map((r) => r.balloon
@@ -401,7 +401,8 @@
         ${li ? `
           <div class="loan-top"><div><b>${gbp(li.remaining)}</b> <span class="muted">left of ${gbp(c.loan.principal)}</span></div><div class="muted small">${li.done} of ${li.total} weekly repayments made</div></div>
           <div class="bar" style="margin-bottom:12px"><i style="width:${Math.min(100, Math.round((li.paid / c.loan.principal) * 100))}%"></i></div>
-          <p class="muted small" style="margin-top:0">Plan: ${c.loan.stages.map((s) => `${s.count} × ${gbp(s.amount)}`).join(", then ")}, then the balance as a balloon. Repayments started ${longDate(c.loan.start)}.</p>
+          <p class="muted small" style="margin-top:0">${c.loan.note ? `<b>${esc(c.loan.note)}</b> · ` : ""}${c.loan.borrowed ? `Borrowed ${fmtDate(c.loan.borrowed, { year: "numeric" })}. ` : ""}Term: ${c.loan.stages.map((s) => `${s.count} weeks at ${gbp(s.amount)}`).join(", then ")}, then the rest as a balloon. First repayment ${longDate(c.loan.start)}.</p>
+          <button class="ghost" id="editLoan">Edit loan / repayment terms</button>
           ${li.remaining > 0 ? `<button class="ghost" id="extraPay">Record an extra payment</button>` : ""}
           <button class="danger" id="delLoan">Remove loan</button>`
         : `<p class="muted small" style="margin-top:0">No loan. Set one up and the weekly repayment comes out of pocket money automatically.</p>
@@ -444,50 +445,88 @@
     document.getElementById("clearPin")?.addEventListener("click", () => { if (confirm(`Turn off ${c.name}'s access?`)) op({ op: "updateChild", id: c.id, pin: "" }, "Access turned off"); });
     document.getElementById("nameForm").onsubmit = (e) => { e.preventDefault(); op({ op: "updateChild", id: c.id, name: document.getElementById("cName").value }, "Saved"); };
     document.getElementById("cPhoto").onchange = (e) => uploadPhoto(e.target.files[0], c.id, 700, true);
-    document.getElementById("newLoan")?.addEventListener("click", () => loanSheet(c));
+    document.getElementById("newLoan")?.addEventListener("click", () => loanSheet(c, false));
+    document.getElementById("editLoan")?.addEventListener("click", () => loanSheet(c, true));
     document.getElementById("delLoan")?.addEventListener("click", () => { if (confirm("Remove this loan? Past repayments stay in the history.")) op({ op: "deleteLoan", childId: c.id }, "Loan removed"); });
     document.getElementById("extraPay")?.addEventListener("click", () => extraPaySheet(c));
   }
 
-  function loanSheet(c) {
+  // count paydays from a date up to today (repayments that fell due before the app)
+  const paydaysSince = (start) => { let n = 0; for (let d = start; d <= todayISO(); d = addDays(d, 1)) if (new Date(d + "T12:00:00Z").getUTCDay() === state.payday) n++; return n; };
+
+  function loanSheet(c, editing) {
+    const L = editing ? c.loan : null;
+    const prePaid = L ? L.payments.filter((p) => p.scheduled && !p.txnId).length : 0;
+    const stages = L ? L.stages.map((s) => ({ ...s })) : [{ count: "", amount: "" }];
     const el = sheet(`
-      <h3>Set up a loan for ${esc(c.name)}</h3>
+      <h3>${L ? "Edit loan" : `New loan for ${esc(c.name)}`}</h3>
       <form id="loanForm">
+        <label class="field"><span>What's it for? (optional)</span><input id="lNote" maxlength="60" placeholder="e.g. New phone" value="${esc(L?.note || "")}"></label>
         <div class="row">
-          <label class="field"><span>Amount borrowed</span><div class="money"><input id="lAmt" inputmode="decimal" placeholder="100.00" required></div></label>
-          <label class="field"><span>First repayment</span><input id="lStart" type="date" value="${nextPayday()}" required></label>
+          <label class="field"><span>Amount borrowed</span><div class="money"><input id="lAmt" inputmode="decimal" placeholder="100.00" required value="${L ? (L.principal / 100).toFixed(2) : ""}"></div></label>
+          <label class="field"><span>Date borrowed</span><input id="lBorrowed" type="date" value="${L?.borrowed || todayISO()}"></label>
         </div>
-        <div class="row">
-          <label class="field"><span>Weeks</span><input id="s1c" inputmode="numeric" placeholder="10" required></label>
-          <label class="field"><span>Repay per week</span><div class="money"><input id="s1a" inputmode="decimal" placeholder="6.00" required></div></label>
-        </div>
-        <div class="row">
-          <label class="field"><span>Then weeks (optional)</span><input id="s2c" inputmode="numeric" placeholder="16"></label>
-          <label class="field"><span>Repay per week</span><div class="money"><input id="s2a" inputmode="decimal" placeholder="1.00"></div></label>
-        </div>
-        <label class="field"><span>Weekly repayments already made before today</span><input id="lPaid" inputmode="numeric" value="0"></label>
-        <p class="muted small" id="lPreview">Anything left after the weekly repayments is taken as a balloon payment the week after.</p>
-        <button class="primary" type="submit">Create loan</button>
+        <label class="field"><span>First repayment (taken each ${DAYS[state.payday]})</span><input id="lStart" type="date" value="${L?.start || nextPayday()}" required></label>
+        <div class="field"><span>Repayment term</span><div id="stages"></div>
+          <button type="button" class="ghost small-btn" id="addStage">+ Add another stage</button></div>
+        <label class="field"><span>Repayments made before the app</span><input id="lPaid" inputmode="numeric" value="${L ? prePaid : 0}"></label>
+        <div class="preview" id="lPreview"></div>
+        <button class="primary" type="submit">${L ? "Save loan" : "Create loan"}</button>
         <button class="ghost" type="button" id="lCancel">Cancel</button>
       </form>`, c.color);
+
+    const $st = el.querySelector("#stages");
+    let paidTouched = !!L;
+    const drawStages = () => {
+      $st.innerHTML = stages.map((st, i) => `
+        <div class="stage">
+          <span class="stage-n">${i + 1}</span>
+          <input data-i="${i}" data-k="count" inputmode="numeric" placeholder="weeks" value="${st.count}">
+          <span>weeks at</span>
+          <div class="money"><input data-i="${i}" data-k="amount" inputmode="decimal" placeholder="0.00" value="${st.amount === "" ? "" : typeof st.amount === "number" ? (st.amount / 100).toFixed(2) : st.amount}"></div>
+          ${stages.length > 1 ? `<button type="button" class="x" data-del="${i}">✕</button>` : `<i></i>`}
+        </div>`).join("");
+      $st.querySelectorAll("input").forEach((inp) => inp.addEventListener("input", () => { stages[inp.dataset.i][inp.dataset.k] = inp.dataset.k === "count" ? inp.value : inp.value; preview(); }));
+      $st.querySelectorAll("[data-del]").forEach((b) => b.onclick = () => { stages.splice(+b.dataset.del, 1); drawStages(); preview(); });
+    };
     const read = () => ({
       principal: toPence(el.querySelector("#lAmt").value),
       start: el.querySelector("#lStart").value,
-      stages: [[+el.querySelector("#s1c").value, toPence(el.querySelector("#s1a").value)], [+el.querySelector("#s2c").value, toPence(el.querySelector("#s2a").value)]]
-        .filter(([n, a]) => n > 0 && a > 0).map(([count, amount]) => ({ count, amount })),
-      paidCount: +el.querySelector("#lPaid").value || 0,
+      borrowed: el.querySelector("#lBorrowed").value,
+      note: el.querySelector("#lNote").value,
+      stages: stages.map((st) => ({ count: parseInt(st.count, 10), amount: typeof st.amount === "number" ? st.amount : toPence(st.amount) })).filter((st) => st.count > 0 && st.amount > 0),
+      paidCount: parseInt(el.querySelector("#lPaid").value, 10) || 0,
     });
     const preview = () => {
-      const L = read();
-      if (!(L.principal > 0) || !L.stages.length) return;
-      const covered = L.stages.reduce((s, x) => s + x.count * x.amount, 0);
-      el.querySelector("#lPreview").textContent = covered >= L.principal
-        ? "The weekly repayments cover the whole loan — no balloon."
-        : `Balloon payment at the end: ${gbp(L.principal - covered)}.`;
+      // suggest how many repayments fell due before today, from the first repayment date
+      if (!paidTouched) el.querySelector("#lPaid").value = el.querySelector("#lStart").value ? paidaysSafe(el.querySelector("#lStart").value) : 0;
+      const d = read(); const $p = el.querySelector("#lPreview");
+      if (!(d.principal > 0) || !d.stages.length || !d.start) { $p.innerHTML = `<span class="muted">Fill in the amount and at least one stage.</span>`; return; }
+      const weeks = d.stages.reduce((s, x) => s + x.count, 0);
+      const covered = d.stages.reduce((s, x) => s + x.count * x.amount, 0);
+      // walk the paydays to find the end date
+      let day = d.start; while (new Date(day + "T12:00:00Z").getUTCDay() !== state.payday) day = addDays(day, 1);
+      const lastWeekly = addDays(day, 7 * (weeks - 1));
+      const balloon = d.principal - covered;
+      $p.innerHTML = balloon > 0
+        ? `${weeks} weekly repayments (${gbp(covered)}), ending ${longDate(lastWeekly)}<br><b>Balloon: ${gbp(balloon)} on ${longDate(addDays(lastWeekly, 7))}</b>`
+        : `${weeks} weekly repayments ending ${longDate(lastWeekly)} — no balloon${balloon < 0 ? ` (last payment is smaller, as the loan is cleared early)` : ""}.`;
+      if (d.paidCount) $p.innerHTML += `<br><span class="muted">${d.paidCount} repayment${d.paidCount > 1 ? "s" : ""} counted as already paid.</span>`;
     };
-    el.querySelectorAll("input").forEach((i) => i.addEventListener("input", preview));
+    const paidaysSafe = (start) => (start <= todayISO() ? paydaysSince(start) : 0);
+    drawStages(); preview();
+    el.querySelector("#lPaid").addEventListener("input", () => { paidTouched = true; preview(); });
+    ["#lAmt", "#lStart"].forEach((id) => el.querySelector(id).addEventListener("input", preview));
+    el.querySelector("#lStart").addEventListener("change", preview);
+    el.querySelector("#addStage").onclick = () => { stages.push({ count: "", amount: "" }); drawStages(); preview(); };
     el.querySelector("#lCancel").onclick = closeSheet;
-    el.querySelector("#loanForm").onsubmit = (e) => { e.preventDefault(); op({ op: "setLoan", childId: c.id, ...read() }, "Loan set up"); };
+    el.querySelector("#loanForm").onsubmit = (e) => {
+      e.preventDefault();
+      const d = read();
+      if (!(d.principal > 0)) return toast("Enter the amount borrowed");
+      if (!d.stages.length) return toast("Add at least one repayment stage");
+      op({ op: "setLoan", childId: c.id, ...d, keepPayments: !!L }, L ? "Loan updated" : "Loan set up");
+    };
   }
 
   function extraPaySheet(c) {
