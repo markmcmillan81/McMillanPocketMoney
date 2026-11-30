@@ -2,7 +2,7 @@
 // Everything (children, pocket money rates, loans, entries) lives in one JSON record in Netlify Blobs;
 // photos are stored separately.
 // Mum and Dad sign in with the family PIN (FAMILY_KEY in Netlify) and can change anything; every change is marked with who did it.
-// Children just tap their name and can see everything, but can't change anything.
+// Each child has their own PIN (PIN_OLIVIA / PIN_ALICE / PIN_MAGGIE in Netlify) and sees only their own page, read-only.
 import { getStore } from "@netlify/blobs";
 import { createHash } from "node:crypto";
 
@@ -237,14 +237,17 @@ async function updateOnce(store, fn) {
   throw new Error("Busy — please try again");
 }
 
-// Everyone signed in sees the whole family; only parents can change things. PIN hashes never leave the server.
+// Parents see the whole family and can change things; each child sees only themselves (and the Family Rules), read-only.
 function view(state, who) {
-  const strip = ({ pinHash, ...c }) => ({ ...c, hasPin: !!pinHash });
-  return { ...state, rules: state.rules || DEFAULT_RULES, children: state.children.map(strip), role: who.role, me: who.user, myName: who.name };
+  const strip = ({ pinHash, ...c }) => c;
+  const base = { ...state, rules: state.rules || DEFAULT_RULES, role: who.role, me: who.user, myName: who.name };
+  if (who.role === "parent") return { ...base, children: state.children.map(strip) };
+  return { ...base, children: state.children.filter((c) => c.id === who.user).map(strip), txns: state.txns.filter((t) => t.childId === who.user) };
 }
 
-// ---- sign-in: five people on the front page; Mum and Dad share the family PIN, children just tap their name (view only) ----
+// ---- sign-in: five people on the front page; Mum and Dad share the family PIN, each child has their own ----
 const PARENTS = { dad: "Dad", mum: "Mum" };
+const envGet = (k) => (globalThis.Netlify?.env?.get(k) || process.env[k] || "").trim();
 const MAX_TRIES = 5, LOCK_MS = 15 * 60 * 1000;
 async function signIn(store, user, pin, familyKey) {
   if (!user || !/^[\w-]{1,40}$/.test(user)) return { error: "Pick who you are", status: 401 };
@@ -254,11 +257,13 @@ async function signIn(store, user, pin, familyKey) {
   let who = null;
   if (PARENTS[user]) { if (pin && pin === familyKey) who = { role: "parent", user, name: PARENTS[user] }; }
   else {
-    // children don't need a PIN: tapping their name opens the app in view-only mode
+    // each child's PIN is a Netlify environment variable: PIN_OLIVIA, PIN_ALICE, PIN_MAGGIE
     const s = await store.get(STATE_KEY, { type: "json" });
     const c = s ? s.children.find((x) => x.id === user) : ["olivia", "alice", "maggie"].includes(user) && { name: user[0].toUpperCase() + user.slice(1) };
-    if (c) return { who: { role: "child", user, name: c.name } };
-    return { error: "Pick who you are", status: 401 };
+    if (!c) return { error: "Pick who you are", status: 401 };
+    const kidPin = envGet("PIN_" + user.toUpperCase());
+    if (!kidPin) return { error: `${c.name} doesn't have a PIN yet — ask Mum or Dad`, status: 401 };
+    if (pin && pin === kidPin) who = { role: "child", user, name: c.name };
   }
   if (who) { if (fails.count) await store.delete(failKey); return { who }; }
   const count = fails.count + 1;
@@ -300,6 +305,7 @@ export default async (req) => {
     if (resource === "photo" && id && /^[\w-]{1,40}$/.test(id)) {
       const pkey = "photo/" + id;
       if (req.method === "GET") {
+        if (who.role === "child" && id !== who.user && id !== "family") return new Response("", { status: 403 });
         const blob = await store.get(pkey, { type: "arrayBuffer" });
         if (!blob) return new Response("", { status: 404 });
         return new Response(blob, { headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=31536000, immutable" } });

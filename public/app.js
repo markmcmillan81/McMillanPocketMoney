@@ -104,7 +104,7 @@
       state = next; online = true;
       cacheThumbs();
       if (!quiet) render();
-      else if (changed && !busy()) { const y = window.scrollY; render(); window.scrollTo(0, y); }
+      else if (changed && !busy()) { const y = $app.scrollTop; render(); $app.scrollTop = y; }
     } catch (e) {
       online = false;
       if (!quiet) toast(e.message);
@@ -122,7 +122,7 @@
 
   // ---------- routing ----------
   const route = () => { const [page, id] = location.hash.replace(/^#\/?/, "").split("/"); return { page: page || "home", id: id && decodeURIComponent(id) }; };
-  window.addEventListener("hashchange", () => { closeSheet(); render(); window.scrollTo(0, 0); });
+  window.addEventListener("hashchange", () => { closeSheet(); render(); $app.scrollTop = 0; });
 
   function render() {
     if (!signedIn()) return renderLogin();
@@ -172,14 +172,7 @@
         <div class="people parents">${PEOPLE.slice(0, 2).map(tile).join("")}</div>
         <div class="people kids3">${PEOPLE.slice(2).map(tile).join("")}</div>
       </div>`;
-    $app.querySelectorAll(".person").forEach((b) => b.onclick = async () => {
-      const p = PEOPLE.find((x) => x.id === b.dataset.id);
-      if (p.id === "mum" || p.id === "dad") return pinSheet(p);
-      // children go straight in, view only
-      const res = await fetch("/api/auth", { headers: { "x-user": p.id } });
-      if (!res.ok) { const d = await res.json().catch(() => ({})); return toast(d.error || "Couldn't open"); }
-      localStorage.removeItem(LS.key); localStorage.setItem(LS.user, p.id); location.hash = ""; load();
-    });
+    $app.querySelectorAll(".person").forEach((b) => b.onclick = () => pinSheet(PEOPLE.find((x) => x.id === b.dataset.id)));
   }
 
   // big on-screen number pad — no phone keyboard
@@ -237,10 +230,13 @@
 
   function renderHome() {
     $app.innerHTML = `
+      <div class="actions">
+        <button class="pill-btn" id="switchUser">⇄ Change user</button>
+        ${isParent() ? `<a class="icon-btn" href="#/settings" aria-label="Settings">${ICON_COG}</a>` : ""}
+      </div>
       <header class="topline">
         <img src="/icons/icon-192.png?v=2" alt="">
         <div><h1>McMillan Pocket Money</h1><div class="sub"><span class="sync ${online ? "" : "off"}"></span>Hi ${esc(state.myName)} · paid every ${DAYS[state.payday]}</div></div>
-        ${isParent() ? `<a class="icon-btn" href="#/settings" aria-label="Settings">${ICON_COG}</a>` : `<button class="icon-btn switch" id="switchUser">Switch</button>`}
       </header>
       <section class="kids">
         ${sorted().map((c) => {
@@ -259,7 +255,7 @@
         }).join("")}
       </section>
       <a class="rules-link" href="#/rules"><span>📜</span><b>Family Rules</b><i>›</i></a>
-      <p class="footnote">${isParent() ? "Tap a name to add a spend or see the history." : "Tap a name to see the history."}</p>`;
+      <p class="footnote">${isParent() ? "Tap a name to add a spend or see the history." : "Tap your name to see your history."}</p>`;
     document.getElementById("switchUser")?.addEventListener("click", switchUser);
   }
 
@@ -291,7 +287,7 @@
     const tag = (t) => t.type === "allowance" ? `<span class="tag">Weekly</span>` : t.type === "loan" ? `<span class="tag loan">Loan</span>` : "";
     $app.innerHTML = `
       <div class="topbar">
-        <a class="back" href="#/">‹ All</a>${parent ? `<a class="pill-btn" href="#/admin/${encodeURIComponent(c.id)}">${ICON_SLIDERS} Admin</a>` : ""}
+        <a class="back" href="#/">‹ Home</a>${parent ? `<a class="pill-btn" href="#/admin/${encodeURIComponent(c.id)}">${ICON_SLIDERS} Admin</a>` : ""}
       </div>
       <div class="child-head" style="--c:${c.color}">
         ${avatar(c)}
@@ -362,7 +358,7 @@
   function renderRules() {
     const R = state.rules || { values: [], rules: [] };
     $app.innerHTML = `
-      <div class="topbar"><a class="back" href="#/">‹ Back</a>${isParent() ? `<button class="pill-btn" id="editRules">Edit</button>` : ""}</div>
+      <div class="topbar"><a class="back" href="#/">‹ Home</a>${isParent() ? `<button class="pill-btn" id="editRules">Edit</button>` : ""}</div>
       <h2 class="page-title">McMillan Family Rules</h2>
       <section class="values">
         <h3 class="rules-h">Our Main Values</h3>
@@ -437,7 +433,7 @@
     const today = todayISO();
     const currentFrom = rs.filter((r) => r.from <= today).pop()?.from;
     $app.innerHTML = `
-      <div class="topbar"><a class="back" href="#/child/${encodeURIComponent(c.id)}">‹ ${esc(c.name)}</a></div>
+      <div class="topbar"><a class="back" href="#/child/${encodeURIComponent(c.id)}">‹ Back</a><a class="pill-btn" href="#/">⌂ Home</a></div>
       <h2 class="page-title">${esc(c.name)} · Admin</h2>
 
       <section class="panel" style="--c:${c.color}">
@@ -630,7 +626,7 @@
   function renderSettings() {
     const who = getWho();
     $app.innerHTML = `
-      <div class="topbar"><a class="back" href="#/">‹ Back</a></div>
+      <div class="topbar"><a class="back" href="#/">‹ Home</a></div>
       <h2 class="page-title">Settings</h2>
 
       <section class="panel">
