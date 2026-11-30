@@ -10,17 +10,20 @@
   // ---------- helpers ----------
   const getKey = () => localStorage.getItem(LS.key) || "";
   const getWho = () => localStorage.getItem(LS.who) || "";
+  const isParent = () => state?.role === "parent";
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const gbp = (p) => (p < 0 ? "−" : "") + "£" + (Math.abs(p) / 100).toFixed(2);
+  const gbpShort = (p) => (p % 100 ? gbp(p) : (p < 0 ? "−" : "") + "£" + Math.abs(p) / 100);
   const toPence = (v) => { const n = parseFloat(String(v).replace(/[£,\s]/g, "")); return Number.isFinite(n) ? Math.round(n * 100) : NaN; };
   const todayISO = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(new Date());
+  const addDays = (iso, n) => { const d = new Date(iso + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  const fmtDate = (iso, opts = {}) => new Date(iso + "T12:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", ...opts, timeZone: "UTC" });
+  const longDate = (iso) => fmtDate(iso, { weekday: "short", year: iso.slice(0, 4) !== todayISO().slice(0, 4) ? "numeric" : undefined });
   const niceDate = (iso) => {
     const t = todayISO();
-    const y = new Date(new Date(t + "T12:00:00Z").getTime() - 864e5).toISOString().slice(0, 10);
     if (iso === t) return "Today";
-    if (iso === y) return "Yesterday";
-    const d = new Date(iso + "T12:00:00Z");
-    return d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", ...(iso.slice(0, 4) !== t.slice(0, 4) ? { year: "numeric" } : {}), timeZone: "UTC" });
+    if (iso === addDays(t, -1)) return "Yesterday";
+    return longDate(iso);
   };
   const photoUrl = (id, v) => `/api/photo/${encodeURIComponent(id)}?v=${v}&k=${encodeURIComponent(getKey())}`;
   const initial = (n) => esc((n || "?").trim().charAt(0).toUpperCase());
@@ -29,26 +32,61 @@
   const child = (id) => state.children.find((c) => c.id === id);
   const sorted = () => [...state.children].sort((a, b) => a.order - b.order);
 
+  // next payday strictly after today (today's, if any, has already been paid)
+  const nextPayday = (after = todayISO()) => { let d = addDays(after, 1); while (new Date(d + "T12:00:00Z").getUTCDay() !== state.payday) d = addDays(d, 1); return d; };
+  const rates = (c) => [...(c.rates || [])].sort((a, b) => a.from.localeCompare(b.from));
+  const rateOn = (c, d) => rates(c).filter((r) => r.from <= d).pop()?.amount || 0;
+  const upcomingRates = (c) => rates(c).filter((r) => r.from > todayISO());
+
+  // ---------- loan maths (mirrors the server) ----------
+  const instalment = (L, n, rem) => { let i = n; for (const st of L.stages) { if (i < st.count) return Math.min(st.amount, rem); i -= st.count; } return rem; };
+  function loanInfo(L) {
+    const total = L.stages.reduce((s, x) => s + x.count, 0);
+    const paid = L.payments.reduce((s, p) => s + p.amount, 0);
+    const remaining = L.principal - paid;
+    let n = L.payments.filter((p) => p.scheduled).length;
+    const done = n;
+    const plan = [];
+    let rem = remaining, d = nextPayday(), guard = 0;
+    while (rem > 0 && guard++ < 520) {
+      if (d >= L.start) { const amt = instalment(L, n, rem); plan.push({ date: d, amount: amt, n, balloon: n >= total }); rem -= amt; n++; }
+      d = addDays(d, 7);
+    }
+    return { total, paid, remaining, done, plan, next: plan[0], balloon: plan.find((p) => p.balloon), last: plan[plan.length - 1] };
+  }
+  // collapse the plan into readable runs: "£1 a week × 16 (5 Dec – 20 Mar)"
+  function planRuns(plan) {
+    const runs = [];
+    for (const p of plan) {
+      const r = runs[runs.length - 1];
+      if (r && !p.balloon && !r.balloon && r.amount === p.amount) { r.count++; r.to = p.date; }
+      else runs.push({ amount: p.amount, count: 1, from: p.date, to: p.date, balloon: p.balloon });
+    }
+    return runs;
+  }
+
   function toast(msg) {
     const el = document.getElementById("toast");
     el.textContent = msg; el.classList.add("show");
-    clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove("show"), 2200);
+    clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove("show"), 2400);
   }
 
   async function api(path, opts = {}) {
-    const res = await fetch("/api/" + path, {
-      ...opts,
-      headers: { "content-type": "application/json", "x-family-key": getKey(), ...(opts.headers || {}) },
-    });
+    const res = await fetch("/api/" + path, { ...opts, headers: { "content-type": "application/json", "x-family-key": getKey(), ...(opts.headers || {}) } });
     const data = await res.json().catch(() => ({}));
-    if (res.status === 401) { localStorage.removeItem(LS.key); render(); throw new Error(data.error || "Wrong PIN"); }
+    if (res.status === 401) { localStorage.removeItem(LS.key); state = null; render(); throw new Error(data.error || "Wrong PIN"); }
     if (!res.ok) throw new Error(data.error || "Something went wrong");
     return data;
   }
 
-  // true while someone is part-way through typing, so a background refresh doesn't wipe it
-  const busyTyping = () => !!openSheet ||
-    [...$app.querySelectorAll("#desc, #amt, .wk")].some((i) => i === document.activeElement || (i.id !== "date" && !i.classList.contains("wk") && i.value));
+  const busy = () => {
+    if (openSheet) return true;
+    const a = document.activeElement;
+    if (a && ["INPUT", "SELECT", "TEXTAREA"].includes(a.tagName)) return true;
+    const r = route();
+    if (r.page === "admin" || r.page === "settings") return true;
+    return [...$app.querySelectorAll("#desc, #amt")].some((i) => i.value);
+  };
 
   async function load(quiet) {
     try {
@@ -56,11 +94,11 @@
       const changed = JSON.stringify(next) !== JSON.stringify(state);
       state = next; online = true;
       if (!quiet) render();
-      else if (changed && !busyTyping()) { const y = window.scrollY; render(); window.scrollTo(0, y); }
+      else if (changed && !busy()) { const y = window.scrollY; render(); window.scrollTo(0, y); }
     } catch (e) {
       online = false;
       if (!quiet) toast(e.message);
-      if (!state) renderError(e.message);
+      if (!state && getKey()) renderError(e.message);
     }
   }
 
@@ -73,18 +111,16 @@
   }
 
   // ---------- routing ----------
-  const route = () => {
-    const h = location.hash.replace(/^#\/?/, "");
-    const [page, id] = h.split("/");
-    return { page: page || "home", id };
-  };
+  const route = () => { const [page, id] = location.hash.replace(/^#\/?/, "").split("/"); return { page: page || "home", id: id && decodeURIComponent(id) }; };
   window.addEventListener("hashchange", () => { closeSheet(); render(); window.scrollTo(0, 0); });
 
   function render() {
     if (!getKey()) return renderLogin();
     if (!state) { $app.innerHTML = `<p class="footnote">Loading…</p>`; return; }
+    if (!isParent()) return renderChild(child(state.me));
     const r = route();
     if (r.page === "child" && child(r.id)) return renderChild(child(r.id));
+    if (r.page === "admin" && child(r.id)) return renderAdmin(child(r.id));
     if (r.page === "settings") return renderSettings();
     return renderHome();
   }
@@ -96,35 +132,48 @@
 
   // ---------- login ----------
   function renderLogin() {
-    let who = getWho();
     $app.innerHTML = `
       <div class="login">
         <img class="logo" src="/icons/icon-192.png" alt="">
         <h1>McMillan Pocket Money</h1>
-        <p>Enter the family PIN to get started.</p>
+        <p>Enter your PIN to get started.</p>
         <form class="panel" id="loginForm">
-          <label class="field"><span>Family PIN</span><input id="pin" type="password" autocomplete="current-password" required></label>
-          <div class="field"><span>Who's using this phone?</span>
-            <div class="who">${["Mark", "Rachel", "Other"].map((n) => `<button type="button" data-n="${n}" class="${who === n ? "on" : ""}">${n}</button>`).join("")}</div>
-          </div>
+          <label class="field"><span>PIN</span><input id="pin" type="password" autocomplete="current-password" required></label>
           <button class="primary" type="submit">Open</button>
         </form>
       </div>`;
-    $app.querySelectorAll(".who button").forEach((b) => b.onclick = () => {
-      who = b.dataset.n; $app.querySelectorAll(".who button").forEach((x) => x.classList.toggle("on", x === b));
-    });
     document.getElementById("loginForm").onsubmit = async (e) => {
       e.preventDefault();
       const pin = document.getElementById("pin").value.trim();
       const res = await fetch("/api/auth", { headers: { "x-family-key": pin } });
-      if (!res.ok) { const d = await res.json().catch(() => ({})); return toast(d.error || "Wrong PIN"); }
+      const who = await res.json().catch(() => ({}));
+      if (!res.ok) return toast(who.error || "Wrong PIN");
       localStorage.setItem(LS.key, pin);
-      if (who) localStorage.setItem(LS.who, who);
+      if (who.role === "parent" && !getWho()) return renderWhoPicker();
       load();
     };
   }
+  function renderWhoPicker() {
+    $app.innerHTML = `
+      <div class="login">
+        <img class="logo" src="/icons/icon-192.png" alt="">
+        <h1>Who's using this phone?</h1>
+        <p>Spends you add will be marked with your name.</p>
+        <div class="panel"><div class="who">${["Mark", "Rachel", "Other"].map((n) => `<button type="button" data-n="${n}">${n}</button>`).join("")}</div></div>
+      </div>`;
+    $app.querySelectorAll(".who button").forEach((b) => b.onclick = () => { localStorage.setItem(LS.who, b.dataset.n); load(); });
+  }
 
-  // ---------- home ----------
+  // ---------- home (parents) ----------
+  function rateLine(c, short) {
+    const now = rateOn(c, nextPayday());
+    const up = upcomingRates(c).filter((r) => r.from > nextPayday())[0];
+    let s = now ? `${gbp(now)} a week` : "No pocket money set";
+    if (c.loan) { const li = loanInfo(c.loan); if (li.next) s += ` · ${gbpShort(li.next.amount)} to loan`; }
+    if (up && !short) s += ` · ${gbpShort(up.amount)} from ${fmtDate(up.from, { year: "numeric" })}`;
+    return s;
+  }
+
   function renderHome() {
     const fam = state.familyPhotoV;
     $app.innerHTML = `
@@ -137,12 +186,14 @@
       <section class="kids">
         ${sorted().map((c) => {
           const bal = balanceOf(c.id);
-          return `<a class="kid" href="#/child/${encodeURIComponent(c.id)}" style="--c:${c.color}; text-decoration:none; color:inherit">
+          const li = c.loan && loanInfo(c.loan);
+          return `<a class="kid" href="#/child/${encodeURIComponent(c.id)}" style="--c:${c.color}">
             ${avatar(c)}
             <div class="info">
               <div class="name">${esc(c.name)}</div>
               <div class="bal ${bal < 0 ? "neg" : ""}">${gbp(bal)}</div>
-              <div class="rate">${c.weekly ? `${gbp(c.weekly)} a week` : "No weekly amount set"}</div>
+              <div class="rate">${rateLine(c, true)}</div>
+              ${li && li.remaining > 0 ? `<div class="loan-chip">Loan: ${gbp(li.remaining)} left</div>` : ""}
             </div>
             <div class="chev">›</div>
           </a>`;
@@ -151,26 +202,45 @@
       <p class="footnote">Tap a name to add a spend or see the history.</p>`;
   }
 
-  // ---------- child ----------
+  // ---------- child page (parents can add/edit; children view only) ----------
+  function loanCard(c) {
+    if (!c.loan) return "";
+    const li = loanInfo(c.loan);
+    const pct = Math.min(100, Math.round((li.paid / c.loan.principal) * 100));
+    if (li.remaining <= 0) return `<section class="panel loan" style="--c:${c.color}"><h3>Loan paid off 🎉</h3><p class="muted">${gbp(c.loan.principal)} fully repaid.</p></section>`;
+    const runs = planRuns(li.plan);
+    return `<section class="panel loan" style="--c:${c.color}">
+      <div class="loan-top"><h3>Loan</h3><div><b>${gbp(li.remaining)}</b> <span class="muted">left of ${gbp(c.loan.principal)}</span></div></div>
+      <div class="bar"><i style="width:${pct}%"></i></div>
+      <ul class="plan">
+        ${runs.map((r) => r.balloon
+          ? `<li class="balloon"><span>Final balloon payment</span><b>${gbp(r.amount)}</b><em>${longDate(r.from)}</em></li>`
+          : `<li><span>${gbp(r.amount)} a week${r.count > 1 ? ` × ${r.count}` : ""}</span><b></b><em>${r.count > 1 ? `${fmtDate(r.from)} – ${fmtDate(r.to, { year: r.to.slice(0, 4) !== r.from.slice(0, 4) ? "numeric" : undefined })}` : longDate(r.from)}</em></li>`).join("")}
+      </ul>
+      <p class="muted small">Repayments come out of pocket money automatically each ${DAYS[state.payday]}.${li.balloon ? ` Save up for the ${gbp(li.balloon.amount)} balloon!` : ""}</p>
+    </section>`;
+  }
+
   function renderChild(c) {
+    const parent = isParent();
     const bal = balanceOf(c.id);
-    const txns = state.txns.filter((t) => t.childId === c.id)
-      .sort((a, b) => a.date.localeCompare(b.date) || a.at - b.at);
+    const txns = state.txns.filter((t) => t.childId === c.id).sort((a, b) => a.date.localeCompare(b.date) || a.at - b.at);
     let run = 0;
     const rows = txns.map((t) => ({ ...t, run: (run += t.amount) })).reverse();
+    const tag = (t) => t.type === "allowance" ? `<span class="tag">Weekly</span>` : t.type === "loan" ? `<span class="tag loan">Loan</span>` : "";
     $app.innerHTML = `
       <div class="topbar">
-        <a class="back" href="#/">‹ All</a>
-        <button class="pill-btn" id="editChild">Edit ${esc(c.name)}</button>
+        ${parent ? `<a class="back" href="#/">‹ All</a><a class="pill-btn" href="#/admin/${encodeURIComponent(c.id)}">${ICON_SLIDERS} Admin</a>`
+          : `<span></span><button class="pill-btn" id="signout">Sign out</button>`}
       </div>
       <div class="child-head" style="--c:${c.color}">
         ${avatar(c)}
-        <h2>${esc(c.name)}</h2>
+        <h2>${parent ? esc(c.name) : `Hi ${esc(c.name)}!`}</h2>
         <div class="bal ${bal < 0 ? "neg" : ""}">${gbp(bal)}</div>
-        <div class="rate">${c.weekly ? `${gbp(c.weekly)} every ${DAYS[state.payday]}` : "No weekly amount set — tap Edit"}</div>
+        <div class="rate">${rateLine(c)}</div>
       </div>
 
-      <form class="panel" id="addForm" style="--c:${c.color}">
+      ${parent ? `<form class="panel" id="addForm" style="--c:${c.color}">
         <div class="seg">
           <button type="button" data-type="spend" class="on">Spend</button>
           <button type="button" data-type="topup">Add money</button>
@@ -181,18 +251,23 @@
           <label class="field"><span>Date</span><input id="date" type="date" value="${todayISO()}" required></label>
         </div>
         <button class="primary" type="submit" id="addBtn">Add spend</button>
-      </form>
+      </form>` : ""}
+
+      ${loanCard(c)}
 
       <section class="panel">
         <h3>History</h3>
-        ${rows.length ? `<ul class="log">${rows.map((t) => `
+        ${rows.length ? `<ul class="log ${parent ? "" : "readonly"}">${rows.map((t) => `
           <li data-id="${t.id}">
-            <div class="desc">${esc(t.desc)}${t.type === "allowance" ? `<span class="tag">Weekly</span>` : ""}</div>
+            <div class="desc">${esc(t.desc)}${tag(t)}</div>
             <div class="amt ${t.amount < 0 ? "minus" : "plus"}">${t.amount < 0 ? "" : "+"}${gbp(t.amount)}</div>
-            <div class="meta">${niceDate(t.date)}${t.by && t.by !== "Auto" ? ` · ${esc(t.by)}` : ""}</div>
+            <div class="meta">${niceDate(t.date)}${parent && t.by && !["Auto", "Setup"].includes(t.by) ? ` · ${esc(t.by)}` : ""}</div>
             <div class="run">Balance ${gbp(t.run)}</div>
           </li>`).join("")}</ul>` : `<p class="empty">Nothing yet. Pocket money will appear here each ${DAYS[state.payday]}.</p>`}
-      </section>`;
+      </section>
+      ${parent ? "" : `<p class="footnote">Pocket money goes in every ${DAYS[state.payday]}.</p>`}`;
+
+    if (!parent) { document.getElementById("signout").onclick = signOut; return; }
 
     let type = "spend";
     const form = document.getElementById("addForm");
@@ -212,7 +287,6 @@
       if (!ok) btn.disabled = false;
     };
     $app.querySelectorAll(".log li").forEach((li) => li.onclick = () => editTxnSheet(state.txns.find((t) => t.id === li.dataset.id), c));
-    document.getElementById("editChild").onclick = () => editChildSheet(c);
   }
 
   // ---------- sheets ----------
@@ -229,11 +303,11 @@
 
   function editTxnSheet(t, c) {
     if (!t) return;
-    const isAllow = t.type === "allowance";
+    const fixedType = t.type === "allowance" || t.type === "loan";
     const el = sheet(`
       <h3>Edit entry</h3>
       <form id="txForm">
-        ${isAllow ? "" : `<div class="seg">
+        ${fixedType ? "" : `<div class="seg">
           <button type="button" data-type="spend" class="${t.type === "spend" ? "on" : ""}">Spend</button>
           <button type="button" data-type="topup" class="${t.type === "topup" ? "on" : ""}">Add money</button></div>`}
         <label class="field"><span>Description</span><input id="eDesc" value="${esc(t.desc)}" maxlength="80"></label>
@@ -241,14 +315,13 @@
           <label class="field"><span>Amount</span><div class="money"><input id="eAmt" inputmode="decimal" value="${(Math.abs(t.amount) / 100).toFixed(2)}"></div></label>
           <label class="field"><span>Date</span><input id="eDate" type="date" value="${t.date}"></label>
         </div>
+        ${t.type === "loan" ? `<p class="muted small">Changing or deleting this also changes what's left on the loan.</p>` : ""}
         <button class="primary" type="submit">Save</button>
         <button class="danger" type="button" id="eDel">Delete entry</button>
         <button class="ghost" type="button" id="eCancel">Cancel</button>
       </form>`, c.color);
     let type = t.type;
-    el.querySelectorAll(".seg button").forEach((b) => b.onclick = () => {
-      type = b.dataset.type; el.querySelectorAll(".seg button").forEach((x) => x.classList.toggle("on", x === b));
-    });
+    el.querySelectorAll(".seg button").forEach((b) => b.onclick = () => { type = b.dataset.type; el.querySelectorAll(".seg button").forEach((x) => x.classList.toggle("on", x === b)); });
     el.querySelector("#eCancel").onclick = closeSheet;
     el.querySelector("#eDel").onclick = () => { if (confirm("Delete this entry?")) op({ op: "deleteTxn", id: t.id }, "Deleted"); };
     el.querySelector("#txForm").onsubmit = (e) => {
@@ -259,45 +332,169 @@
     };
   }
 
-  function editChildSheet(c) {
-    const el = sheet(`
-      <h3>Edit ${esc(c.name)}</h3>
-      <form id="cForm">
+  // ---------- admin page for one child ----------
+  function renderAdmin(c) {
+    const li = c.loan && loanInfo(c.loan);
+    const rs = rates(c);
+    const today = todayISO();
+    const currentFrom = rs.filter((r) => r.from <= today).pop()?.from;
+    $app.innerHTML = `
+      <div class="topbar"><a class="back" href="#/child/${encodeURIComponent(c.id)}">‹ ${esc(c.name)}</a></div>
+      <h2 class="page-title">${esc(c.name)} · Admin</h2>
+
+      <section class="panel" style="--c:${c.color}">
+        <h3>Pocket money</h3>
+        <ul class="rates">
+          ${rs.map((r) => `<li class="${r.from === currentFrom ? "now" : r.from < today ? "past" : ""}">
+            <span>${r.from === "2000-01-01" ? "From the start" : r.from <= today ? `From ${fmtDate(r.from, { year: "numeric" })}` : `From ${longDate(r.from)}`}</span>
+            <b>${gbp(r.amount)} / week</b>
+            ${r.from === currentFrom ? `<em>Now</em>` : rs.length > 1 ? `<button class="x" data-from="${r.from}" aria-label="Remove">✕</button>` : "<em></em>"}
+          </li>`).join("")}
+        </ul>
+        <form id="rateForm">
+          <div class="row">
+            <label class="field"><span>New weekly amount</span><div class="money"><input id="rAmt" inputmode="decimal" placeholder="0.00" required></div></label>
+            <label class="field"><span>Starting</span><input id="rFrom" type="date" value="${nextPayday()}" min="${addDays(today, 1)}" required></label>
+          </div>
+          <button class="primary" type="submit">Set amount</button>
+        </form>
+        <p class="muted small">Use a future date for planned rises (like a birthday). Past weeks never change.</p>
+      </section>
+
+      <section class="panel" style="--c:${c.color}">
+        <h3>Loan</h3>
+        ${li ? `
+          <div class="loan-top"><div><b>${gbp(li.remaining)}</b> <span class="muted">left of ${gbp(c.loan.principal)}</span></div><div class="muted small">${li.done} of ${li.total} weekly repayments made</div></div>
+          <div class="bar" style="margin-bottom:12px"><i style="width:${Math.min(100, Math.round((li.paid / c.loan.principal) * 100))}%"></i></div>
+          <p class="muted small" style="margin-top:0">Plan: ${c.loan.stages.map((s) => `${s.count} × ${gbp(s.amount)}`).join(", then ")}, then the balance as a balloon. Repayments started ${longDate(c.loan.start)}.</p>
+          ${li.remaining > 0 ? `<button class="ghost" id="extraPay">Record an extra payment</button>` : ""}
+          <button class="danger" id="delLoan">Remove loan</button>`
+        : `<p class="muted small" style="margin-top:0">No loan. Set one up and the weekly repayment comes out of pocket money automatically.</p>
+          <button class="ghost" id="newLoan">Set up a loan</button>`}
+      </section>
+
+      <section class="panel" style="--c:${c.color}">
+        <h3>${esc(c.name)}'s own app</h3>
+        <p class="muted small" style="margin-top:0">Give ${esc(c.name)} a PIN and they can open the app on their phone to see their balance, history${li ? " and loan" : ""} — but can't change anything.</p>
+        <form id="pinForm">
+          <label class="field"><span>${c.hasPin ? "Change PIN (one is set)" : "Set a PIN"}</span><input id="kPin" type="text" inputmode="numeric" autocomplete="off" placeholder="At least 4 digits" minlength="4"></label>
+          <button class="primary" type="submit">${c.hasPin ? "Change PIN" : "Set PIN"}</button>
+          ${c.hasPin ? `<button class="ghost" type="button" id="clearPin">Turn off ${esc(c.name)}'s access</button>` : ""}
+        </form>
+      </section>
+
+      <section class="panel" style="--c:${c.color}">
+        <h3>Name & photo</h3>
         <div class="photo-pick">${avatar(c)}<label>Change photo<input type="file" accept="image/*" id="cPhoto"></label></div>
-        <label class="field"><span>Name</span><input id="cName" value="${esc(c.name)}" maxlength="30"></label>
-        <label class="field"><span>Weekly pocket money (paid every ${DAYS[state.payday]})</span>
-          <div class="money"><input id="cWeekly" inputmode="decimal" value="${(c.weekly / 100).toFixed(2)}"></div></label>
-        <p class="footnote" style="text-align:left;margin:0 0 12px">A new amount applies from the next ${DAYS[state.payday]}. Past weeks stay as they were.</p>
-        <button class="primary" type="submit">Save</button>
-        <button class="ghost" type="button" id="cCancel">Cancel</button>
-      </form>`, c.color);
-    el.querySelector("#cCancel").onclick = closeSheet;
-    el.querySelector("#cPhoto").onchange = (e) => uploadPhoto(e.target.files[0], c.id, 700, true);
-    el.querySelector("#cForm").onsubmit = (e) => {
+        <form id="nameForm">
+          <label class="field"><span>Name</span><input id="cName" value="${esc(c.name)}" maxlength="30"></label>
+          <button class="ghost" type="submit">Save name</button>
+        </form>
+      </section>`;
+
+    document.getElementById("rateForm").onsubmit = (e) => {
       e.preventDefault();
-      const weekly = toPence(el.querySelector("#cWeekly").value || "0");
-      if (!(weekly >= 0)) return toast("Check the weekly amount");
-      op({ op: "updateChild", id: c.id, name: el.querySelector("#cName").value, weekly }, "Saved");
+      const amount = toPence(document.getElementById("rAmt").value);
+      if (!(amount >= 0)) return toast("Check the amount");
+      const from = document.getElementById("rFrom").value;
+      op({ op: "addRate", childId: c.id, amount, from }, `${gbp(amount)} a week from ${fmtDate(from)}`);
+    };
+    $app.querySelectorAll(".rates .x").forEach((b) => b.onclick = () => { if (confirm("Remove this amount?")) op({ op: "deleteRate", childId: c.id, from: b.dataset.from }, "Removed"); });
+    document.getElementById("pinForm").onsubmit = (e) => {
+      e.preventDefault();
+      const pin = document.getElementById("kPin").value.trim();
+      if (pin.length < 4) return toast("At least 4 characters");
+      op({ op: "updateChild", id: c.id, pin }, `${c.name}'s PIN saved`);
+    };
+    document.getElementById("clearPin")?.addEventListener("click", () => { if (confirm(`Turn off ${c.name}'s access?`)) op({ op: "updateChild", id: c.id, pin: "" }, "Access turned off"); });
+    document.getElementById("nameForm").onsubmit = (e) => { e.preventDefault(); op({ op: "updateChild", id: c.id, name: document.getElementById("cName").value }, "Saved"); };
+    document.getElementById("cPhoto").onchange = (e) => uploadPhoto(e.target.files[0], c.id, 700, true);
+    document.getElementById("newLoan")?.addEventListener("click", () => loanSheet(c));
+    document.getElementById("delLoan")?.addEventListener("click", () => { if (confirm("Remove this loan? Past repayments stay in the history.")) op({ op: "deleteLoan", childId: c.id }, "Loan removed"); });
+    document.getElementById("extraPay")?.addEventListener("click", () => extraPaySheet(c));
+  }
+
+  function loanSheet(c) {
+    const el = sheet(`
+      <h3>Set up a loan for ${esc(c.name)}</h3>
+      <form id="loanForm">
+        <div class="row">
+          <label class="field"><span>Amount borrowed</span><div class="money"><input id="lAmt" inputmode="decimal" placeholder="100.00" required></div></label>
+          <label class="field"><span>First repayment</span><input id="lStart" type="date" value="${nextPayday()}" required></label>
+        </div>
+        <div class="row">
+          <label class="field"><span>Weeks</span><input id="s1c" inputmode="numeric" placeholder="10" required></label>
+          <label class="field"><span>Repay per week</span><div class="money"><input id="s1a" inputmode="decimal" placeholder="6.00" required></div></label>
+        </div>
+        <div class="row">
+          <label class="field"><span>Then weeks (optional)</span><input id="s2c" inputmode="numeric" placeholder="16"></label>
+          <label class="field"><span>Repay per week</span><div class="money"><input id="s2a" inputmode="decimal" placeholder="1.00"></div></label>
+        </div>
+        <label class="field"><span>Weekly repayments already made before today</span><input id="lPaid" inputmode="numeric" value="0"></label>
+        <p class="muted small" id="lPreview">Anything left after the weekly repayments is taken as a balloon payment the week after.</p>
+        <button class="primary" type="submit">Create loan</button>
+        <button class="ghost" type="button" id="lCancel">Cancel</button>
+      </form>`, c.color);
+    const read = () => ({
+      principal: toPence(el.querySelector("#lAmt").value),
+      start: el.querySelector("#lStart").value,
+      stages: [[+el.querySelector("#s1c").value, toPence(el.querySelector("#s1a").value)], [+el.querySelector("#s2c").value, toPence(el.querySelector("#s2a").value)]]
+        .filter(([n, a]) => n > 0 && a > 0).map(([count, amount]) => ({ count, amount })),
+      paidCount: +el.querySelector("#lPaid").value || 0,
+    });
+    const preview = () => {
+      const L = read();
+      if (!(L.principal > 0) || !L.stages.length) return;
+      const covered = L.stages.reduce((s, x) => s + x.count * x.amount, 0);
+      el.querySelector("#lPreview").textContent = covered >= L.principal
+        ? "The weekly repayments cover the whole loan — no balloon."
+        : `Balloon payment at the end: ${gbp(L.principal - covered)}.`;
+    };
+    el.querySelectorAll("input").forEach((i) => i.addEventListener("input", preview));
+    el.querySelector("#lCancel").onclick = closeSheet;
+    el.querySelector("#loanForm").onsubmit = (e) => { e.preventDefault(); op({ op: "setLoan", childId: c.id, ...read() }, "Loan set up"); };
+  }
+
+  function extraPaySheet(c) {
+    const el = sheet(`
+      <h3>Extra loan payment</h3>
+      <form id="xForm">
+        <div class="row">
+          <label class="field"><span>Amount</span><div class="money"><input id="xAmt" inputmode="decimal" required></div></label>
+          <label class="field"><span>Date</span><input id="xDate" type="date" value="${todayISO()}" required></label>
+        </div>
+        <label class="check"><input type="checkbox" id="xBal" checked> Take it out of ${esc(c.name)}'s pocket money balance</label>
+        <p class="muted small">Untick if it was paid some other way (e.g. birthday cash handed over). Extra payments make the balloon smaller.</p>
+        <button class="primary" type="submit">Record payment</button>
+        <button class="ghost" type="button" id="xCancel">Cancel</button>
+      </form>`, c.color);
+    el.querySelector("#xCancel").onclick = closeSheet;
+    el.querySelector("#xForm").onsubmit = (e) => {
+      e.preventDefault();
+      const amount = toPence(el.querySelector("#xAmt").value);
+      if (!(amount > 0)) return toast("Enter an amount");
+      op({ op: "loanPayment", childId: c.id, amount, date: el.querySelector("#xDate").value, fromBalance: el.querySelector("#xBal").checked }, `${gbp(amount)} paid off the loan`);
     };
   }
 
   // ---------- settings ----------
+  function signOut() { if (confirm("Sign out on this phone?")) { localStorage.removeItem(LS.key); state = null; location.hash = ""; render(); } }
+
   function renderSettings() {
     const who = getWho();
     $app.innerHTML = `
       <div class="topbar"><a class="back" href="#/">‹ Back</a></div>
-      <h2 style="font-size:28px;margin:4px 0 16px">Settings</h2>
+      <h2 class="page-title">Settings</h2>
 
       <section class="panel">
-        <h3>Pay day</h3>
-        <label class="field"><span>Weekly pocket money goes in every</span>
-          <select id="payday">${DAYS.map((d, i) => `<option value="${i}" ${i === state.payday ? "selected" : ""}>${d}</option>`).join("")}</select></label>
+        <h3>Children</h3>
+        <ul class="admin-links">${sorted().map((c) => `<li><a href="#/admin/${encodeURIComponent(c.id)}" style="--c:${c.color}">${avatar(c)}<span><b>${esc(c.name)}</b><em>${rateLine(c)}${c.hasPin ? " · has own PIN" : ""}</em></span><i>›</i></a></li>`).join("")}</ul>
       </section>
 
       <section class="panel">
-        <h3>Weekly amounts</h3>
-        ${sorted().map((c) => `<label class="field"><span>${esc(c.name)}</span><div class="money"><input data-id="${c.id}" class="wk" inputmode="decimal" value="${(c.weekly / 100).toFixed(2)}"></div></label>`).join("")}
-        <button class="primary" id="saveWk">Save amounts</button>
+        <h3>Pay day</h3>
+        <label class="field"><span>Pocket money goes in every</span>
+          <select id="payday">${DAYS.map((d, i) => `<option value="${i}" ${i === state.payday ? "selected" : ""}>${d}</option>`).join("")}</select></label>
       </section>
 
       <section class="panel">
@@ -306,7 +503,7 @@
           ${state.familyPhotoV ? `<img src="${photoUrl("family", state.familyPhotoV)}" style="width:120px;height:72px;object-fit:cover;border-radius:12px" alt="">` : ""}
           <label>${state.familyPhotoV ? "Change" : "Add"} family photo<input type="file" accept="image/*" id="famPhoto"></label>
         </div>
-        <p class="footnote" style="text-align:left;margin:0">Shows across the top of the home screen. Children's photos: open a child and tap Edit.</p>
+        <p class="muted small" style="margin:0">Shows across the top of the home screen.</p>
       </section>
 
       <section class="panel">
@@ -317,22 +514,13 @@
       </section>`;
 
     document.getElementById("payday").onchange = (e) => op({ op: "settings", payday: Number(e.target.value) }, "Pay day updated");
-    document.getElementById("saveWk").onclick = async () => {
-      const inputs = [...$app.querySelectorAll(".wk")];
-      for (const i of inputs) {
-        const w = toPence(i.value || "0");
-        if (!(w >= 0)) return toast("Check the amounts");
-        if (w !== child(i.dataset.id).weekly && !(await op({ op: "updateChild", id: i.dataset.id, weekly: w }))) return;
-      }
-      toast("Weekly amounts saved");
-    };
     document.getElementById("famPhoto").onchange = (e) => uploadPhoto(e.target.files[0], "family", 1400, false);
     $app.querySelectorAll(".who button").forEach((b) => b.onclick = () => {
       localStorage.setItem(LS.who, b.dataset.n);
       $app.querySelectorAll(".who button").forEach((x) => x.classList.toggle("on", x === b));
       toast(`This phone is ${b.dataset.n}`);
     });
-    document.getElementById("signout").onclick = () => { if (confirm("Sign out on this phone?")) { localStorage.removeItem(LS.key); state = null; location.hash = ""; render(); } };
+    document.getElementById("signout").onclick = signOut;
   }
 
   // ---------- photos ----------
@@ -340,28 +528,20 @@
     if (!file) return;
     toast("Uploading photo…");
     try {
-      const bmp = await loadImage(file);
-      let sx = 0, sy = 0, sw = bmp.width, sh = bmp.height;
+      const img = await new Promise((resolve, reject) => { const i = new Image(); i.onload = () => resolve(i); i.onerror = () => reject(new Error("Couldn't read that photo")); i.src = URL.createObjectURL(file); });
+      let sx = 0, sy = 0, sw = img.width, sh = img.height;
       if (square) { const s = Math.min(sw, sh); sx = (sw - s) / 2; sy = (sh - s) / 2; sw = sh = s; }
       const scale = Math.min(1, maxSide / Math.max(sw, sh));
       const canvas = document.createElement("canvas");
       canvas.width = Math.round(sw * scale); canvas.height = Math.round(sh * scale);
-      canvas.getContext("2d").drawImage(bmp, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
-      const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
-      state = await api("photo/" + encodeURIComponent(id), { method: "PUT", body: JSON.stringify({ dataUrl }) });
+      canvas.getContext("2d").drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+      state = await api("photo/" + encodeURIComponent(id), { method: "PUT", body: JSON.stringify({ dataUrl: canvas.toDataURL("image/jpeg", 0.85) }) });
       closeSheet(); render(); toast("Photo updated");
     } catch (e) { toast(e.message || "Couldn't use that photo"); }
   }
-  function loadImage(file) {
-    return new Promise((resolve, reject) => {
-      const img = new Image();
-      img.onload = () => resolve(img);
-      img.onerror = () => reject(new Error("Couldn't read that photo"));
-      img.src = URL.createObjectURL(file);
-    });
-  }
 
   const ICON_COG = `<svg viewBox="0 0 24 24" fill="none" stroke="#2b2521" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`;
+  const ICON_SLIDERS = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>`;
 
   // ---------- live updates: refresh every 15s and whenever the app comes back to the front ----------
   setInterval(() => { if (getKey() && document.visibilityState === "visible") load(true); }, 15000);

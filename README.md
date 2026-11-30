@@ -9,7 +9,8 @@ Private family app: each child's balance at a glance, weekly pocket money added 
 
 ## How it works
 - Data lives in Netlify Blobs (store `pocket-money`). Every request needs the family PIN.
-- Weekly pocket money is added automatically for each payday (default Saturday) the next time anyone opens the app.
+- Each child has a pocket money schedule (future changes like birthday rises can be set ahead) and an optional loan; repayments and any balloon are taken automatically on payday.
+- Kids can be given their own PIN in Admin: they see only their own balance, history and loan, and can't change anything.
 - Photos are uploaded from inside the app (Settings for the family photo; open a child > Edit for theirs).
 
 ## Run locally
