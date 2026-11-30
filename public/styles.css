@@ -257,21 +257,16 @@ a.pill-btn { text-decoration: none; color: inherit; display: inline-flex; align-
 .topline .icon-btn { position: static; flex: none; background: #fff; }
 .login .logo { width: 110px; height: 110px; object-fit: cover; }
 
-/* ---------- app area stops above a reserved strip at the bottom (where Netlify's badge sits) ---------- */
-:root { --strip: 64px; }
+/* ---------- full-screen app area (scrolls on its own, clear of the iPhone home bar) ---------- */
 html, body { height: 100%; overflow: hidden; }
 #app {
-  position: fixed; top: 0; left: 0; right: 0; bottom: calc(var(--strip) + var(--safe-bottom));
+  position: fixed; inset: 0;
   overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
   max-width: none; margin: 0;
-  padding: calc(12px + var(--safe-top)) max(16px, calc((100vw - 560px) / 2)) 24px;
+  padding: calc(12px + var(--safe-top)) max(16px, calc((100vw - 560px) / 2)) calc(24px + var(--safe-bottom));
 }
-#footer-strip {
-  position: fixed; left: 0; right: 0; bottom: 0; height: calc(var(--strip) + var(--safe-bottom));
-  background: #efe6d8; border-top: 1px solid #e2d6c4; z-index: 1;
-}
-.sheet { padding-bottom: calc(20px + var(--strip) + var(--safe-bottom)); }
-#toast { bottom: calc(var(--strip) + var(--safe-bottom) + 16px); }
+.sheet { padding-bottom: calc(20px + var(--safe-bottom)); }
+#toast { bottom: calc(var(--safe-bottom) + 24px); }
 .topline .icon-btn.switch { height: 40px; white-space: nowrap; }
 .topline { gap: 10px; }
 .topbar .pill-btn { white-space: nowrap; }
