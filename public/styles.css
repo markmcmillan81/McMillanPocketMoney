@@ -247,3 +247,12 @@ a.pill-btn { text-decoration: none; color: inherit; display: inline-flex; align-
 .weeks b { color: var(--muted); font-size: 15px; }
 .linkish { display: block; width: 100%; text-align: center; padding: 6px; margin-bottom: 8px; color: var(--c, var(--accent)); font-weight: 800; font-size: 14px; }
 .loan-btn { margin: -4px 0 16px; background: #fff; box-shadow: var(--shadow); }
+
+/* ---------- compact home header ---------- */
+.topline { display: flex; align-items: center; gap: 12px; margin: 4px 0 18px; }
+.topline img { width: 52px; height: 52px; border-radius: 14px; box-shadow: var(--shadow); object-fit: cover; }
+.topline > div { flex: 1; min-width: 0; }
+.topline h1 { font-size: 22px; line-height: 1.1; }
+.topline .sub { font-size: 13px; color: var(--muted); margin-top: 3px; }
+.topline .icon-btn { position: static; flex: none; background: #fff; }
+.login .logo { width: 110px; height: 110px; object-fit: cover; }

@@ -166,7 +166,7 @@
         <b>${p.name}</b></button>`;
     $app.innerHTML = `
       <div class="login">
-        <img class="logo" src="/icons/icon-192.png" alt="">
+        <img class="logo" src="/icons/icon-192.png?v=2" alt="">
         <h1>McMillan Pocket Money</h1>
         <p>Who's this?</p>
         <div class="people parents">${PEOPLE.slice(0, 2).map(tile).join("")}</div>
@@ -236,13 +236,11 @@
   }
 
   function renderHome() {
-    const fam = state.familyPhotoV;
     $app.innerHTML = `
-      <header class="hero ${fam ? "has-photo" : ""}">
-        ${fam ? `<img src="${photoUrl("family", fam)}" alt="The McMillans">` : ""}
+      <header class="topline">
+        <img src="/icons/icon-192.png?v=2" alt="">
+        <div><h1>McMillan Pocket Money</h1><div class="sub"><span class="sync ${online ? "" : "off"}"></span>Hi ${esc(state.myName)} · paid every ${DAYS[state.payday]}</div></div>
         ${isParent() ? `<a class="icon-btn" href="#/settings" aria-label="Settings">${ICON_COG}</a>` : `<button class="icon-btn switch" id="switchUser">Switch</button>`}
-        <div class="title"><h1>McMillan<br>Pocket Money</h1>
-          <div class="sub"><span class="sync ${online ? "" : "off"}"></span>Hi ${esc(state.myName)} · pocket money goes in every ${DAYS[state.payday]}</div></div>
       </header>
       <section class="kids">
         ${sorted().map((c) => {
@@ -647,22 +645,12 @@
       </section>
 
       <section class="panel">
-        <h3>Family photo</h3>
-        <div class="photo-pick">
-          ${state.familyPhotoV ? `<img src="${photoUrl("family", state.familyPhotoV)}" style="width:120px;height:72px;object-fit:cover;border-radius:12px" alt="">` : ""}
-          <label>${state.familyPhotoV ? "Change" : "Add"} family photo<input type="file" accept="image/*" id="famPhoto"></label>
-        </div>
-        <p class="muted small" style="margin:0">Shows across the top of the home screen.</p>
-      </section>
-
-      <section class="panel">
         <h3>This phone</h3>
         <p class="muted small" style="margin-top:0">Signed in as ${esc(state.myName)}. Anything you add is marked with your name.</p>
         <button class="ghost" id="signout">Switch user</button>
       </section>`;
 
     document.getElementById("payday").onchange = (e) => op({ op: "settings", payday: Number(e.target.value) }, "Pay day updated");
-    document.getElementById("famPhoto").onchange = (e) => uploadPhoto(e.target.files[0], "family", 1400, false);
     document.getElementById("signout").onclick = switchUser;
   }
 
