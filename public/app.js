@@ -17,6 +17,7 @@
   // ---------- helpers ----------
   const getKey = () => localStorage.getItem(LS.key) || "";
   const getUser = () => localStorage.getItem(LS.user) || "";
+  const signedIn = () => !!getUser();
   const getWho = () => state?.myName || "";
   const isParent = () => state?.role === "parent";
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -82,7 +83,7 @@
   async function api(path, opts = {}) {
     const res = await fetch("/api/" + path, { ...opts, headers: { "content-type": "application/json", "x-pin": getKey(), "x-user": getUser(), ...(opts.headers || {}) } });
     const data = await res.json().catch(() => ({}));
-    if (res.status === 401 || res.status === 429) { localStorage.removeItem(LS.key); state = null; render(); throw new Error(data.error || "Wrong PIN"); }
+    if (res.status === 401 || res.status === 429) { localStorage.removeItem(LS.key); localStorage.removeItem(LS.user); state = null; render(); throw new Error(data.error || "Wrong PIN"); }
     if (!res.ok) throw new Error(data.error || "Something went wrong");
     return data;
   }
@@ -107,7 +108,7 @@
     } catch (e) {
       online = false;
       if (!quiet) toast(e.message);
-      if (!state && getKey()) renderError(e.message);
+      if (!state && signedIn()) renderError(e.message);
     }
   }
 
@@ -124,7 +125,7 @@
   window.addEventListener("hashchange", () => { closeSheet(); render(); window.scrollTo(0, 0); });
 
   function render() {
-    if (!getKey()) return renderLogin();
+    if (!signedIn()) return renderLogin();
     if (!state) { $app.innerHTML = `<p class="footnote">Loading…</p>`; return; }
     const r = route();
     if (r.page === "rules") return renderRules();
@@ -171,7 +172,14 @@
         <div class="people parents">${PEOPLE.slice(0, 2).map(tile).join("")}</div>
         <div class="people kids3">${PEOPLE.slice(2).map(tile).join("")}</div>
       </div>`;
-    $app.querySelectorAll(".person").forEach((b) => b.onclick = () => pinSheet(PEOPLE.find((p) => p.id === b.dataset.id)));
+    $app.querySelectorAll(".person").forEach((b) => b.onclick = async () => {
+      const p = PEOPLE.find((x) => x.id === b.dataset.id);
+      if (p.id === "mum" || p.id === "dad") return pinSheet(p);
+      // children go straight in, view only
+      const res = await fetch("/api/auth", { headers: { "x-user": p.id } });
+      if (!res.ok) { const d = await res.json().catch(() => ({})); return toast(d.error || "Couldn't open"); }
+      localStorage.removeItem(LS.key); localStorage.setItem(LS.user, p.id); location.hash = ""; load();
+    });
   }
 
   // big on-screen number pad — no phone keyboard
@@ -215,7 +223,7 @@
     draw();
   }
 
-  function switchUser() { localStorage.removeItem(LS.key); state = null; location.hash = ""; render(); }
+  function switchUser() { localStorage.removeItem(LS.key); localStorage.removeItem(LS.user); state = null; location.hash = ""; render(); }
 
   // ---------- home (parents) ----------
   function rateLine(c, short) {
@@ -467,16 +475,6 @@
       </section>
 
       <section class="panel" style="--c:${c.color}">
-        <h3>${esc(c.name)}'s own app</h3>
-        <p class="muted small" style="margin-top:0">${esc(c.name)} signs in by tapping their name on the front page and entering this PIN. They can see everything but can't change anything.</p>
-        <form id="pinForm">
-          <label class="field"><span>${c.hasPin ? "Change PIN (one is set)" : "Set a PIN"}</span><input id="kPin" type="text" inputmode="numeric" autocomplete="off" placeholder="At least 4 digits" minlength="4"></label>
-          <button class="primary" type="submit">${c.hasPin ? "Change PIN" : "Set PIN"}</button>
-          ${c.hasPin ? `<button class="ghost" type="button" id="clearPin">Turn off ${esc(c.name)}'s access</button>` : ""}
-        </form>
-      </section>
-
-      <section class="panel" style="--c:${c.color}">
         <h3>Name & photo</h3>
         <div class="photo-pick">${avatar(c)}<label>Change photo<input type="file" accept="image/*" id="cPhoto"></label></div>
         <form id="nameForm">
@@ -493,13 +491,6 @@
       op({ op: "addRate", childId: c.id, amount, from }, `${gbp(amount)} a week from ${fmtDate(from)}`);
     };
     $app.querySelectorAll(".rates .x").forEach((b) => b.onclick = () => { if (confirm("Remove this amount?")) op({ op: "deleteRate", childId: c.id, from: b.dataset.from }, "Removed"); });
-    document.getElementById("pinForm").onsubmit = (e) => {
-      e.preventDefault();
-      const pin = document.getElementById("kPin").value.trim();
-      if (!/^\d{4,12}$/.test(pin)) return toast("PIN must be 4–12 numbers");
-      op({ op: "updateChild", id: c.id, pin }, `${c.name}'s PIN saved`);
-    };
-    document.getElementById("clearPin")?.addEventListener("click", () => { if (confirm(`Turn off ${c.name}'s access?`)) op({ op: "updateChild", id: c.id, pin: "" }, "Access turned off"); });
     document.getElementById("nameForm").onsubmit = (e) => { e.preventDefault(); op({ op: "updateChild", id: c.id, name: document.getElementById("cName").value }, "Saved"); };
     document.getElementById("cPhoto").onchange = (e) => uploadPhoto(e.target.files[0], c.id, 700, true);
     document.getElementById("newLoan")?.addEventListener("click", () => loanSheet(c, false));
@@ -646,7 +637,7 @@
 
       <section class="panel">
         <h3>Children</h3>
-        <ul class="admin-links">${sorted().map((c) => `<li><a href="#/admin/${encodeURIComponent(c.id)}" style="--c:${c.color}">${avatar(c)}<span><b>${esc(c.name)}</b><em>${rateLine(c)}${c.hasPin ? " · has own PIN" : ""}</em></span><i>›</i></a></li>`).join("")}</ul>
+        <ul class="admin-links">${sorted().map((c) => `<li><a href="#/admin/${encodeURIComponent(c.id)}" style="--c:${c.color}">${avatar(c)}<span><b>${esc(c.name)}</b><em>${rateLine(c)}</em></span><i>›</i></a></li>`).join("")}</ul>
       </section>
 
       <section class="panel">
@@ -696,9 +687,9 @@
   const ICON_SLIDERS = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>`;
 
   // ---------- live updates: refresh every 15s and whenever the app comes back to the front ----------
-  setInterval(() => { if (getKey() && document.visibilityState === "visible") load(true); }, 15000);
-  document.addEventListener("visibilitychange", () => { if (getKey() && document.visibilityState === "visible") load(true); });
+  setInterval(() => { if (signedIn() && document.visibilityState === "visible") load(true); }, 15000);
+  document.addEventListener("visibilitychange", () => { if (signedIn() && document.visibilityState === "visible") load(true); });
 
   render();
-  if (getKey()) load();
+  if (signedIn()) load();
 })();

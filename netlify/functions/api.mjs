@@ -1,8 +1,8 @@
 // McMillan Pocket Money — the app's tiny backend.
 // Everything (children, pocket money rates, loans, entries) lives in one JSON record in Netlify Blobs;
 // photos are stored separately.
-// Parents sign in with the family PIN (FAMILY_KEY in Netlify) and can change anything.
-// Each child can be given their own PIN: they see only their own balance and history, and can't change anything.
+// Mum and Dad sign in with the family PIN (FAMILY_KEY in Netlify) and can change anything; every change is marked with who did it.
+// Children just tap their name and can see everything, but can't change anything.
 import { getStore } from "@netlify/blobs";
 import { createHash } from "node:crypto";
 
@@ -243,7 +243,7 @@ function view(state, who) {
   return { ...state, rules: state.rules || DEFAULT_RULES, children: state.children.map(strip), role: who.role, me: who.user, myName: who.name };
 }
 
-// ---- sign-in: five people on the front page; Mum and Dad share the family PIN, each child has their own ----
+// ---- sign-in: five people on the front page; Mum and Dad share the family PIN, children just tap their name (view only) ----
 const PARENTS = { dad: "Dad", mum: "Mum" };
 const MAX_TRIES = 5, LOCK_MS = 15 * 60 * 1000;
 async function signIn(store, user, pin, familyKey) {
@@ -253,11 +253,12 @@ async function signIn(store, user, pin, familyKey) {
   if (fails.until > Date.now()) return { error: `Too many wrong PINs — try again in ${Math.ceil((fails.until - Date.now()) / 60000)} min`, status: 429 };
   let who = null;
   if (PARENTS[user]) { if (pin && pin === familyKey) who = { role: "parent", user, name: PARENTS[user] }; }
-  else if (pin) {
+  else {
+    // children don't need a PIN: tapping their name opens the app in view-only mode
     const s = await store.get(STATE_KEY, { type: "json" });
-    const c = s?.children.find((x) => x.id === user);
-    if (c && !c.pinHash) return { error: `${c.name} doesn't have a PIN yet — ask Mum or Dad to set one`, status: 401 };
-    if (c?.pinHash && c.pinHash === hashPin(pin)) who = { role: "child", user, name: c.name };
+    const c = s ? s.children.find((x) => x.id === user) : ["olivia", "alice", "maggie"].includes(user) && { name: user[0].toUpperCase() + user.slice(1) };
+    if (c) return { who: { role: "child", user, name: c.name } };
+    return { error: "Pick who you are", status: 401 };
   }
   if (who) { if (fails.count) await store.delete(failKey); return { who }; }
   const count = fails.count + 1;
