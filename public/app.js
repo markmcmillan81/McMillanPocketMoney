@@ -2,14 +2,22 @@
 (() => {
   const $app = document.getElementById("app");
   const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-  const LS = { key: "pm.key", who: "pm.who" };
+  const LS = { key: "pm.key", user: "pm.user", thumbs: "pm.thumbs" };
+  const PEOPLE = [
+    { id: "mum", name: "Mum", color: "#d46a92", emoji: "👩" },
+    { id: "dad", name: "Dad", color: "#3a7bd5", emoji: "👨" },
+    { id: "olivia", name: "Olivia", color: "#e8664a" },
+    { id: "alice", name: "Alice", color: "#2a9d8f" },
+    { id: "maggie", name: "Maggie", color: "#7b5ea7" },
+  ];
   let state = null;
   let online = true;
   let openSheet = null;
 
   // ---------- helpers ----------
   const getKey = () => localStorage.getItem(LS.key) || "";
-  const getWho = () => localStorage.getItem(LS.who) || "";
+  const getUser = () => localStorage.getItem(LS.user) || "";
+  const getWho = () => state?.myName || "";
   const isParent = () => state?.role === "parent";
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const gbp = (p) => (p < 0 ? "−" : "") + "£" + (Math.abs(p) / 100).toFixed(2);
@@ -25,7 +33,7 @@
     if (iso === addDays(t, -1)) return "Yesterday";
     return longDate(iso);
   };
-  const photoUrl = (id, v) => `/api/photo/${encodeURIComponent(id)}?v=${v}&k=${encodeURIComponent(getKey())}`;
+  const photoUrl = (id, v) => `/api/photo/${encodeURIComponent(id)}?v=${v}&u=${encodeURIComponent(getUser())}&k=${encodeURIComponent(getKey())}`;
   const initial = (n) => esc((n || "?").trim().charAt(0).toUpperCase());
   const avatar = (c) => `<div class="avatar" style="--c:${c.color}">${c.photoV ? `<img src="${photoUrl(c.id, c.photoV)}" alt="">` : initial(c.name)}</div>`;
   const balanceOf = (id) => state.txns.filter((t) => t.childId === id).reduce((s, t) => s + t.amount, 0);
@@ -72,9 +80,9 @@
   }
 
   async function api(path, opts = {}) {
-    const res = await fetch("/api/" + path, { ...opts, headers: { "content-type": "application/json", "x-family-key": getKey(), ...(opts.headers || {}) } });
+    const res = await fetch("/api/" + path, { ...opts, headers: { "content-type": "application/json", "x-pin": getKey(), "x-user": getUser(), ...(opts.headers || {}) } });
     const data = await res.json().catch(() => ({}));
-    if (res.status === 401) { localStorage.removeItem(LS.key); state = null; render(); throw new Error(data.error || "Wrong PIN"); }
+    if (res.status === 401 || res.status === 429) { localStorage.removeItem(LS.key); state = null; render(); throw new Error(data.error || "Wrong PIN"); }
     if (!res.ok) throw new Error(data.error || "Something went wrong");
     return data;
   }
@@ -93,6 +101,7 @@
       const next = await api("state");
       const changed = JSON.stringify(next) !== JSON.stringify(state);
       state = next; online = true;
+      cacheThumbs();
       if (!quiet) render();
       else if (changed && !busy()) { const y = window.scrollY; render(); window.scrollTo(0, y); }
     } catch (e) {
@@ -119,10 +128,9 @@
     if (!state) { $app.innerHTML = `<p class="footnote">Loading…</p>`; return; }
     const r = route();
     if (r.page === "rules") return renderRules();
-    if (!isParent()) return renderChild(child(state.me));
     if (r.page === "child" && child(r.id)) return renderChild(child(r.id));
-    if (r.page === "admin" && child(r.id)) return renderAdmin(child(r.id));
-    if (r.page === "settings") return renderSettings();
+    if (isParent() && r.page === "admin" && child(r.id)) return renderAdmin(child(r.id));
+    if (isParent() && r.page === "settings") return renderSettings();
     return renderHome();
   }
 
@@ -131,39 +139,83 @@
     document.getElementById("retry").onclick = () => load();
   }
 
-  // ---------- login ----------
+  // ---------- login: pick who you are, then your PIN ----------
+  const thumbs = () => { try { return JSON.parse(localStorage.getItem(LS.thumbs) || "{}"); } catch { return {}; } };
+  // keep small copies of the children's photos on this phone so the sign-in tiles can show them
+  async function cacheThumbs() {
+    const t = thumbs(); let changed = false;
+    for (const c of state.children) {
+      if (!c.photoV) { if (t[c.id]) { delete t[c.id]; changed = true; } continue; }
+      if (t[c.id]?.v === c.photoV) continue;
+      try {
+        const blob = await (await fetch(photoUrl(c.id, c.photoV))).blob();
+        const img = await createImageBitmap(blob);
+        const cv = document.createElement("canvas"); cv.width = cv.height = 160;
+        cv.getContext("2d").drawImage(img, 0, 0, 160, 160);
+        t[c.id] = { v: c.photoV, src: cv.toDataURL("image/jpeg", 0.8) }; changed = true;
+      } catch {}
+    }
+    if (changed) try { localStorage.setItem(LS.thumbs, JSON.stringify(t)); } catch {}
+  }
+
   function renderLogin() {
+    const t = thumbs();
+    const tile = (p) => `<button class="person" data-id="${p.id}" style="--c:${p.color}">
+        <div class="avatar" style="--c:${p.color}">${t[p.id] ? `<img src="${t[p.id].src}" alt="">` : p.emoji ? `<span class="emo">${p.emoji}</span>` : initial(p.name)}</div>
+        <b>${p.name}</b></button>`;
     $app.innerHTML = `
       <div class="login">
         <img class="logo" src="/icons/icon-192.png" alt="">
         <h1>McMillan Pocket Money</h1>
-        <p>Enter your PIN to get started.</p>
-        <form class="panel" id="loginForm">
-          <label class="field"><span>PIN</span><input id="pin" type="password" autocomplete="current-password" required></label>
-          <button class="primary" type="submit">Open</button>
-        </form>
+        <p>Who's this?</p>
+        <div class="people parents">${PEOPLE.slice(0, 2).map(tile).join("")}</div>
+        <div class="people kids3">${PEOPLE.slice(2).map(tile).join("")}</div>
       </div>`;
-    document.getElementById("loginForm").onsubmit = async (e) => {
-      e.preventDefault();
-      const pin = document.getElementById("pin").value.trim();
-      const res = await fetch("/api/auth", { headers: { "x-family-key": pin } });
-      const who = await res.json().catch(() => ({}));
-      if (!res.ok) return toast(who.error || "Wrong PIN");
-      localStorage.setItem(LS.key, pin);
-      if (who.role === "parent" && !getWho()) return renderWhoPicker();
-      load();
+    $app.querySelectorAll(".person").forEach((b) => b.onclick = () => pinSheet(PEOPLE.find((p) => p.id === b.dataset.id)));
+  }
+
+  // big on-screen number pad — no phone keyboard
+  function pinSheet(p) {
+    let pin = "";
+    const keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "del", "0", "ok"];
+    const el = sheet(`
+      <div class="pin-head">
+        <div class="avatar" style="--c:${p.color}">${thumbs()[p.id] ? `<img src="${thumbs()[p.id].src}" alt="">` : p.emoji ? `<span class="emo">${p.emoji}</span>` : initial(p.name)}</div>
+        <h3>Hi ${p.name}!</h3><p class="muted">Enter your PIN</p>
+      </div>
+      <div class="pin-dots" id="dots"></div>
+      <div class="keypad">${keys.map((k) => `<button type="button" data-k="${k}" class="key ${k === "ok" ? "ok" : k === "del" ? "del" : ""}">${k === "del" ? "⌫" : k === "ok" ? "✓" : k}</button>`).join("")}</div>
+      <button class="ghost" type="button" id="pCancel">Back</button>`, p.color);
+    el.querySelector(".sheet").classList.add("pin-sheet");
+    const $dots = el.querySelector("#dots");
+    const draw = (err) => {
+      $dots.innerHTML = pin.length ? [...pin].map(() => "<i></i>").join("") : `<span class="muted">· · · ·</span>`;
+      $dots.classList.toggle("shake", !!err);
     };
+    const submit = async () => {
+      if (!pin) return;
+      const res = await fetch("/api/auth", { headers: { "x-pin": pin, "x-user": p.id } });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) { pin = ""; draw(true); return toast(d.error || "Wrong PIN"); }
+      localStorage.setItem(LS.key, pin); localStorage.setItem(LS.user, p.id);
+      document.removeEventListener("keydown", onKey);
+      closeSheet(); location.hash = ""; load();
+    };
+    const press = (k) => {
+      if (k === "del") pin = pin.slice(0, -1);
+      else if (k === "ok") return submit();
+      else if (pin.length < 12) pin += k;
+      draw();
+    };
+    const onKey = (e) => { if (!document.body.contains(el)) return document.removeEventListener("keydown", onKey);
+      if (/^\d$/.test(e.key)) press(e.key); else if (e.key === "Backspace") press("del"); else if (e.key === "Enter") press("ok"); };
+    document.addEventListener("keydown", onKey);
+    el.querySelectorAll(".key").forEach((b) => b.onclick = () => press(b.dataset.k));
+    el.querySelector("#pCancel").onclick = () => { document.removeEventListener("keydown", onKey); closeSheet(); };
+    draw();
   }
-  function renderWhoPicker() {
-    $app.innerHTML = `
-      <div class="login">
-        <img class="logo" src="/icons/icon-192.png" alt="">
-        <h1>Who's using this phone?</h1>
-        <p>Spends you add will be marked with your name.</p>
-        <div class="panel"><div class="who">${["Mark", "Rachel", "Other"].map((n) => `<button type="button" data-n="${n}">${n}</button>`).join("")}</div></div>
-      </div>`;
-    $app.querySelectorAll(".who button").forEach((b) => b.onclick = () => { localStorage.setItem(LS.who, b.dataset.n); load(); });
-  }
+
+  function switchUser() { localStorage.removeItem(LS.key); state = null; location.hash = ""; render(); }
 
   // ---------- home (parents) ----------
   function rateLine(c, short) {
@@ -180,9 +232,9 @@
     $app.innerHTML = `
       <header class="hero ${fam ? "has-photo" : ""}">
         ${fam ? `<img src="${photoUrl("family", fam)}" alt="The McMillans">` : ""}
-        <a class="icon-btn" href="#/settings" aria-label="Settings">${ICON_COG}</a>
+        ${isParent() ? `<a class="icon-btn" href="#/settings" aria-label="Settings">${ICON_COG}</a>` : `<button class="icon-btn switch" id="switchUser">Switch</button>`}
         <div class="title"><h1>McMillan<br>Pocket Money</h1>
-          <div class="sub"><span class="sync ${online ? "" : "off"}"></span>Pocket money goes in every ${DAYS[state.payday]}</div></div>
+          <div class="sub"><span class="sync ${online ? "" : "off"}"></span>Hi ${esc(state.myName)} · pocket money goes in every ${DAYS[state.payday]}</div></div>
       </header>
       <section class="kids">
         ${sorted().map((c) => {
@@ -201,7 +253,8 @@
         }).join("")}
       </section>
       <a class="rules-link" href="#/rules"><span>📜</span><b>Family Rules</b><i>›</i></a>
-      <p class="footnote">Tap a name to add a spend or see the history.</p>`;
+      <p class="footnote">${isParent() ? "Tap a name to add a spend or see the history." : "Tap a name to see the history."}</p>`;
+    document.getElementById("switchUser")?.addEventListener("click", switchUser);
   }
 
   // ---------- child page (parents can add/edit; children view only) ----------
@@ -232,12 +285,11 @@
     const tag = (t) => t.type === "allowance" ? `<span class="tag">Weekly</span>` : t.type === "loan" ? `<span class="tag loan">Loan</span>` : "";
     $app.innerHTML = `
       <div class="topbar">
-        ${parent ? `<a class="back" href="#/">‹ All</a><a class="pill-btn" href="#/admin/${encodeURIComponent(c.id)}">${ICON_SLIDERS} Admin</a>`
-          : `<a class="pill-btn" href="#/rules">📜 Family Rules</a><button class="pill-btn" id="signout">Sign out</button>`}
+        <a class="back" href="#/">‹ All</a>${parent ? `<a class="pill-btn" href="#/admin/${encodeURIComponent(c.id)}">${ICON_SLIDERS} Admin</a>` : ""}
       </div>
       <div class="child-head" style="--c:${c.color}">
         ${avatar(c)}
-        <h2>${parent ? esc(c.name) : `Hi ${esc(c.name)}!`}</h2>
+        <h2>${esc(c.name)}</h2>
         <div class="bal ${bal < 0 ? "neg" : ""}">${gbp(bal)}</div>
         <div class="rate">${rateLine(c)}</div>
       </div>
@@ -263,13 +315,13 @@
           <li data-id="${t.id}">
             <div class="desc">${esc(t.desc)}${tag(t)}</div>
             <div class="amt ${t.amount < 0 ? "minus" : "plus"}">${t.amount < 0 ? "" : "+"}${gbp(t.amount)}</div>
-            <div class="meta">${niceDate(t.date)}${parent && t.by && !["Auto", "Setup"].includes(t.by) ? ` · ${esc(t.by)}` : ""}</div>
+            <div class="meta">${niceDate(t.date)}${t.by && !["Auto", "Setup"].includes(t.by) ? ` · ${esc(t.by)}` : ""}</div>
             <div class="run">Balance ${gbp(t.run)}</div>
           </li>`).join("")}</ul>` : `<p class="empty">Nothing yet. Pocket money will appear here each ${DAYS[state.payday]}.</p>`}
       </section>
       ${parent ? "" : `<p class="footnote">Pocket money goes in every ${DAYS[state.payday]}.</p>`}`;
 
-    if (!parent) { document.getElementById("signout").onclick = signOut; return; }
+    if (!parent) return;
 
     let type = "spend";
     const form = document.getElementById("addForm");
@@ -411,7 +463,7 @@
 
       <section class="panel" style="--c:${c.color}">
         <h3>${esc(c.name)}'s own app</h3>
-        <p class="muted small" style="margin-top:0">Give ${esc(c.name)} a PIN and they can open the app on their phone to see their balance, history${li ? " and loan" : ""} — but can't change anything.</p>
+        <p class="muted small" style="margin-top:0">${esc(c.name)} signs in by tapping their name on the front page and entering this PIN. They can see everything but can't change anything.</p>
         <form id="pinForm">
           <label class="field"><span>${c.hasPin ? "Change PIN (one is set)" : "Set a PIN"}</span><input id="kPin" type="text" inputmode="numeric" autocomplete="off" placeholder="At least 4 digits" minlength="4"></label>
           <button class="primary" type="submit">${c.hasPin ? "Change PIN" : "Set PIN"}</button>
@@ -439,7 +491,7 @@
     document.getElementById("pinForm").onsubmit = (e) => {
       e.preventDefault();
       const pin = document.getElementById("kPin").value.trim();
-      if (pin.length < 4) return toast("At least 4 characters");
+      if (!/^\d{4,12}$/.test(pin)) return toast("PIN must be 4–12 numbers");
       op({ op: "updateChild", id: c.id, pin }, `${c.name}'s PIN saved`);
     };
     document.getElementById("clearPin")?.addEventListener("click", () => { if (confirm(`Turn off ${c.name}'s access?`)) op({ op: "updateChild", id: c.id, pin: "" }, "Access turned off"); });
@@ -552,7 +604,6 @@
   }
 
   // ---------- settings ----------
-  function signOut() { if (confirm("Sign out on this phone?")) { localStorage.removeItem(LS.key); state = null; location.hash = ""; render(); } }
 
   function renderSettings() {
     const who = getWho();
@@ -582,19 +633,13 @@
 
       <section class="panel">
         <h3>This phone</h3>
-        <div class="field"><span>Entries made on this phone are marked as</span>
-          <div class="who">${["Mark", "Rachel", "Other"].map((n) => `<button type="button" data-n="${n}" class="${who === n ? "on" : ""}">${n}</button>`).join("")}</div></div>
-        <button class="ghost" id="signout">Sign out on this phone</button>
+        <p class="muted small" style="margin-top:0">Signed in as ${esc(state.myName)}. Anything you add is marked with your name.</p>
+        <button class="ghost" id="signout">Switch user</button>
       </section>`;
 
     document.getElementById("payday").onchange = (e) => op({ op: "settings", payday: Number(e.target.value) }, "Pay day updated");
     document.getElementById("famPhoto").onchange = (e) => uploadPhoto(e.target.files[0], "family", 1400, false);
-    $app.querySelectorAll(".who button").forEach((b) => b.onclick = () => {
-      localStorage.setItem(LS.who, b.dataset.n);
-      $app.querySelectorAll(".who button").forEach((x) => x.classList.toggle("on", x === b));
-      toast(`This phone is ${b.dataset.n}`);
-    });
-    document.getElementById("signout").onclick = signOut;
+    document.getElementById("signout").onclick = switchUser;
   }
 
   // ---------- photos ----------

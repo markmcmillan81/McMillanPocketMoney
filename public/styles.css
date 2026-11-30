@@ -216,3 +216,29 @@ a.pill-btn { text-decoration: none; color: inherit; display: inline-flex; align-
 .stage .x { width: 30px; height: 30px; border-radius: 50%; background: #f3ece1; color: var(--muted); font-size: 13px; }
 .small-btn { padding: 10px; margin-top: 0; font-size: 14px; }
 .preview { background: #fff; border-radius: 14px; padding: 12px 14px; font-size: 14px; line-height: 1.5; margin: 4px 0 12px; border: 2px dashed var(--line); }
+
+/* ---------- sign-in: people tiles + keypad ---------- */
+.login { padding-top: 6vh; }
+.people { display: grid; gap: 12px; margin-bottom: 12px; }
+.people.parents { grid-template-columns: repeat(2, 1fr); }
+.people.kids3 { grid-template-columns: repeat(3, 1fr); }
+.person { background: #fff; border-radius: var(--radius); padding: 16px 8px 14px; box-shadow: var(--shadow); display: flex; flex-direction: column; align-items: center; gap: 10px; transition: transform .12s; }
+.person:active { transform: scale(.96); }
+.person .avatar { width: 72px; height: 72px; margin: 0; font-size: 30px; }
+.parents .person .avatar { width: 84px; height: 84px; }
+.person b { font: 600 19px Fredoka, sans-serif; }
+.avatar .emo { font-size: 42px; line-height: 1; }
+.pin-sheet { text-align: center; }
+.pin-head .avatar { width: 76px; height: 76px; margin: 0 auto 8px; font-size: 32px; }
+.pin-head h3 { margin: 0; }
+.pin-head p { margin: 2px 0 0; }
+.pin-dots { height: 36px; display: flex; justify-content: center; align-items: center; gap: 14px; margin: 14px 0 12px; font-size: 22px; letter-spacing: 6px; }
+.pin-dots i { width: 16px; height: 16px; border-radius: 50%; background: var(--c, var(--accent)); }
+.pin-dots.shake { animation: shake .35s; }
+@keyframes shake { 20%, 60% { transform: translateX(-8px); } 40%, 80% { transform: translateX(8px); } }
+.keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; max-width: 320px; margin: 0 auto 8px; }
+.key { height: 72px; border-radius: 20px; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 4px 12px rgba(60,40,20,.08); font: 600 32px Fredoka, sans-serif; color: var(--ink); user-select: none; -webkit-user-select: none; }
+.key:active { transform: scale(.95); background: #f3ece1; }
+.key.del { background: transparent; box-shadow: none; font-size: 28px; color: var(--muted); }
+.key.ok { background: var(--c, var(--accent)); color: #fff; }
+.icon-btn.switch { width: auto; padding: 0 14px; border-radius: 999px; font-weight: 800; font-size: 14px; }

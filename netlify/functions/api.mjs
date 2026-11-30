@@ -237,34 +237,45 @@ async function updateOnce(store, fn) {
   throw new Error("Busy — please try again");
 }
 
-// What each person is allowed to see
+// Everyone signed in sees the whole family; only parents can change things. PIN hashes never leave the server.
 function view(state, who) {
   const strip = ({ pinHash, ...c }) => ({ ...c, hasPin: !!pinHash });
-  const rules = state.rules || DEFAULT_RULES;
-  if (who.role === "parent") return { ...state, rules, children: state.children.map(strip), role: "parent" };
-  return {
-    role: "child", me: who.childId, payday: state.payday, familyPhotoV: state.familyPhotoV, rules,
-    children: state.children.filter((c) => c.id === who.childId).map(strip),
-    txns: state.txns.filter((t) => t.childId === who.childId),
-  };
+  return { ...state, rules: state.rules || DEFAULT_RULES, children: state.children.map(strip), role: who.role, me: who.user, myName: who.name };
+}
+
+// ---- sign-in: five people on the front page; Mum and Dad share the family PIN, each child has their own ----
+const PARENTS = { dad: "Dad", mum: "Mum" };
+const MAX_TRIES = 8, LOCK_MS = 15 * 60 * 1000;
+async function signIn(store, user, pin, familyKey) {
+  if (!user || !/^[\w-]{1,40}$/.test(user)) return { error: "Pick who you are", status: 401 };
+  const failKey = "fails/" + user;
+  const fails = (await store.get(failKey, { type: "json" })) || { count: 0, until: 0 };
+  if (fails.until > Date.now()) return { error: `Too many wrong PINs — try again in ${Math.ceil((fails.until - Date.now()) / 60000)} min`, status: 429 };
+  let who = null;
+  if (PARENTS[user]) { if (pin && pin === familyKey) who = { role: "parent", user, name: PARENTS[user] }; }
+  else if (pin) {
+    const s = await store.get(STATE_KEY, { type: "json" });
+    const c = s?.children.find((x) => x.id === user);
+    if (c && !c.pinHash) return { error: `${c.name} doesn't have a PIN yet — ask Mum or Dad to set one`, status: 401 };
+    if (c?.pinHash && c.pinHash === hashPin(pin)) who = { role: "child", user, name: c.name };
+  }
+  if (who) { if (fails.count) await store.delete(failKey); return { who }; }
+  const count = fails.count + 1;
+  await store.setJSON(failKey, count >= MAX_TRIES ? { count: 0, until: Date.now() + LOCK_MS } : { count, until: 0 });
+  return { error: "Wrong PIN", status: 401 };
 }
 
 export default async (req) => {
   const familyKey = globalThis.Netlify?.env?.get("FAMILY_KEY") || process.env.FAMILY_KEY;
   if (!familyKey) return json({ error: "FAMILY_KEY is not set in Netlify environment variables" }, 500);
   const url = new URL(req.url);
-  const given = (req.headers.get("x-family-key") || url.searchParams.get("k") || "").trim();
+  const pin = (req.headers.get("x-pin") || url.searchParams.get("k") || "").trim();
+  const user = (req.headers.get("x-user") || url.searchParams.get("u") || "").trim();
   const store = getStore({ name: "pocket-money", consistency: "strong" });
 
-  let who = null;
-  if (given && given === familyKey) who = { role: "parent" };
-  else if (given) {
-    const s = await store.get(STATE_KEY, { type: "json" });
-    const h = hashPin(given);
-    const c = s?.children.find((x) => x.pinHash === h);
-    if (c) who = { role: "child", childId: c.id };
-  }
-  if (!who) return json({ error: "Wrong PIN" }, 401);
+  const auth = await signIn(store, user, pin, familyKey);
+  if (!auth.who) return json({ error: auth.error }, auth.status);
+  const who = auth.who;
 
   const [resource, id] = url.pathname.replace(/^\/api\/?/, "").split("/").filter(Boolean);
   const parentOnly = () => { if (who.role !== "parent") throw Object.assign(new Error("Only a parent can change things"), { status: 403 }); };
@@ -280,6 +291,7 @@ export default async (req) => {
     if (resource === "op" && req.method === "POST") {
       parentOnly();
       const body = await req.json();
+      body.by = who.name; // entries are marked with whoever is signed in
       const state = await update(store, (s) => { catchUp(s); applyOp(s, body, { familyKey }); return true; });
       return json(view(state, who));
     }
@@ -287,7 +299,6 @@ export default async (req) => {
     if (resource === "photo" && id && /^[\w-]{1,40}$/.test(id)) {
       const pkey = "photo/" + id;
       if (req.method === "GET") {
-        if (who.role === "child" && id !== who.childId && id !== "family") return new Response("", { status: 403 });
         const blob = await store.get(pkey, { type: "arrayBuffer" });
         if (!blob) return new Response("", { status: 404 });
         return new Response(blob, { headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=31536000, immutable" } });
