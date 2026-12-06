@@ -44,8 +44,17 @@
   // next payday strictly after today (today's, if any, has already been paid)
   const nextPayday = (after = todayISO()) => { let d = addDays(after, 1); while (new Date(d + "T12:00:00Z").getUTCDay() !== state.payday) d = addDays(d, 1); return d; };
   const rates = (c) => [...(c.rates || [])].sort((a, b) => a.from.localeCompare(b.from));
-  const rateOn = (c, d) => rates(c).filter((r) => r.from <= d).pop()?.amount || 0;
-  const upcomingRates = (c) => rates(c).filter((r) => r.from > todayISO());
+  const ageOn = (birthday, d) => { const [by, bm, bd] = birthday.split("-").map(Number); const [y, m, dd] = d.split("-").map(Number); return y - by - (m < bm || (m === bm && dd < bd) ? 1 : 0); };
+  const bands = () => [...(state.ageBands || [])].sort((a, b) => a.fromAge - b.fromAge);
+  const bandAmount = (age) => bands().filter((b) => b.fromAge <= age).pop()?.amount || 0;
+  const onAgeSchedule = (c, d) => c.ageBased && c.birthday && (!c.ageFrom || d >= c.ageFrom);
+  const rateOn = (c, d) => onAgeSchedule(c, d) ? bandAmount(ageOn(c.birthday, d)) : rates(c).filter((r) => r.from <= d).pop()?.amount || 0;
+  // the next payday on which the weekly amount changes (birthday rise or a planned change)
+  function nextChange(c) {
+    let d = nextPayday(); const now = rateOn(c, d);
+    for (let i = 0; i < 52 * 12; i++) { d = addDays(d, 7); const a = rateOn(c, d); if (a !== now) return { date: d, amount: a, age: c.birthday ? ageOn(c.birthday, d) : null }; }
+    return null;
+  }
 
   // ---------- loan maths (mirrors the server) ----------
   const instalment = (L, n, rem) => { let i = n; for (const st of L.stages) { if (i < st.count) return Math.min(st.amount, rem); i -= st.count; } return rem; };
@@ -129,6 +138,7 @@
     if (!state) { $app.innerHTML = `<p class="footnote">Loading…</p>`; return; }
     const r = route();
     if (r.page === "rules") return renderRules();
+    if (r.page === "guide") return renderGuide();
     if (r.page === "child" && child(r.id)) return renderChild(child(r.id));
     if (isParent() && r.page === "admin" && child(r.id)) return renderAdmin(child(r.id));
     if (isParent() && r.page === "settings") return renderSettings();
@@ -221,10 +231,10 @@
   // ---------- home (parents) ----------
   function rateLine(c, short) {
     const now = rateOn(c, nextPayday());
-    const up = upcomingRates(c).filter((r) => r.from > nextPayday())[0];
+    const up = nextChange(c);
     let s = now ? `${gbp(now)} a week` : "No pocket money set";
     if (c.loan) { const li = loanInfo(c.loan); if (li.next) s += ` · ${gbpShort(li.next.amount)} to loan`; }
-    if (up && !short) s += ` · ${gbpShort(up.amount)} from ${fmtDate(up.from, { year: "numeric" })}`;
+    if (up && !short) s += ` · ${gbpShort(up.amount)} from ${fmtDate(up.date, { year: "numeric" })}`;
     return s;
   }
 
@@ -254,7 +264,10 @@
           </a>`;
         }).join("")}
       </section>
-      <a class="rules-link" href="#/rules"><span>📜</span><b>Family Rules</b><i>›</i></a>
+      <div class="tiles">
+        <a class="tile" href="#/rules"><span>📜</span><b>Family Rules</b></a>
+        <a class="tile money" href="#/guide"><span>💰</span><b>Pocket Money Guide</b></a>
+      </div>
       <p class="footnote">${isParent() ? "Tap a name to add a spend or see the history." : "Tap your name to see your history."}</p>`;
     document.getElementById("switchUser")?.addEventListener("click", switchUser);
   }
@@ -383,6 +396,82 @@
     });
   }
 
+  // ---------- pocket money guide ----------
+  function renderGuide() {
+    const G = state.guide || { kidsPay: [], parentsPay: [], ideas: [] };
+    const B = bands();
+    const kids = sorted();
+    const bandLabel = (i) => { const from = B[i].fromAge, next = B[i + 1]; return next ? (next.fromAge - 1 > from ? `${from}–${next.fromAge - 1}` : `${from}`) : `${from}+`; };
+    const whoIn = (i) => kids.filter((c) => c.ageBased && c.birthday && (() => { const a = ageOn(c.birthday, todayISO()); return a >= B[i].fromAge && (!B[i + 1] || a < B[i + 1].fromAge); })());
+    const list = (items, icon) => `<ul class="rules">${items.map((x) => `<li><span>${icon}</span>${esc(x)}</li>`).join("")}</ul>`;
+    $app.innerHTML = `
+      <div class="topbar"><a class="back" href="#/">‹ Home</a>${isParent() ? `<button class="pill-btn" id="editGuide">Edit</button>` : ""}</div>
+      <h2 class="page-title">Pocket Money Guide</h2>
+
+      <section class="panel guide kids-pay">
+        <h3 class="rules-h">Your pocket money is for</h3>
+        ${list(G.kidsPay, "🛍️")}
+      </section>
+      <section class="panel guide">
+        <h3 class="rules-h">Mum &amp; Dad pay for</h3>
+        ${list(G.parentsPay, "🏠")}
+      </section>
+      <section class="panel guide">
+        <h3 class="rules-h">Good ideas</h3>
+        ${list(G.ideas, "💡")}
+      </section>
+
+      <section class="panel">
+        <div class="loan-top"><h3 class="rules-h" style="margin:0">Pocket money by age</h3>${isParent() ? `<button class="pill-btn small-pill" id="editBands">Edit</button>` : ""}</div>
+        <table class="bands">
+          ${B.map((b, i) => `<tr class="${whoIn(i).length ? "on" : ""}"><td>Age ${bandLabel(i)}</td><td><b>${gbp(b.amount)}</b> a week</td>
+            <td>${whoIn(i).map((c) => `<span class="dot" style="--c:${c.color}">${esc(c.name)}</span>`).join("")}</td></tr>`).join("")}
+        </table>
+        <ul class="next-rises">
+          ${kids.map((c) => { const nc = nextChange(c); return nc ? `<li style="--c:${c.color}"><b>${esc(c.name)}</b> goes up to ${gbp(nc.amount)} on ${longDate(nc.date)}${c.birthday && nc.age ? ` (age ${nc.age})` : ""}</li>` : ""; }).join("")}
+        </ul>
+        <p class="muted small" style="margin-bottom:0">Pocket money goes up automatically on birthdays. It's the same for everyone at the same age, and it's separate from helping at home.</p>
+      </section>`;
+
+    document.getElementById("editGuide")?.addEventListener("click", () => {
+      const el = sheet(`
+        <h3>Edit pocket money guide</h3>
+        <form id="gForm">
+          <label class="field"><span>Your pocket money is for — one per line</span><textarea id="gKids" rows="7">${esc(G.kidsPay.join("\n"))}</textarea></label>
+          <label class="field"><span>Mum & Dad pay for — one per line</span><textarea id="gParents" rows="5">${esc(G.parentsPay.join("\n"))}</textarea></label>
+          <label class="field"><span>Good ideas — one per line</span><textarea id="gIdeas" rows="4">${esc(G.ideas.join("\n"))}</textarea></label>
+          <button class="primary" type="submit">Save</button>
+          <button class="ghost" type="button" id="gCancel">Cancel</button>
+        </form>`);
+      const lines = (id) => el.querySelector(id).value.split("\n").map((x) => x.trim()).filter(Boolean);
+      el.querySelector("#gCancel").onclick = closeSheet;
+      el.querySelector("#gForm").onsubmit = (e) => { e.preventDefault(); op({ op: "setGuide", kidsPay: lines("#gKids"), parentsPay: lines("#gParents"), ideas: lines("#gIdeas") }, "Guide saved"); };
+    });
+    document.getElementById("editBands")?.addEventListener("click", () => {
+      const rows = B.map((b) => ({ fromAge: b.fromAge, amount: (b.amount / 100).toFixed(2) }));
+      const el = sheet(`
+        <h3>Pocket money by age</h3>
+        <form id="bForm"><div id="bRows"></div>
+          <button type="button" class="ghost small-btn" id="bAdd">+ Add an age band</button>
+          <p class="muted small">Each amount starts on that birthday. Changes apply from the next ${DAYS[state.payday]}; past weeks stay as they were.</p>
+          <button class="primary" type="submit">Save</button>
+          <button class="ghost" type="button" id="bCancel">Cancel</button>
+        </form>`);
+      const draw = () => {
+        el.querySelector("#bRows").innerHTML = rows.map((r, i) => `<div class="stage band-row">
+          <span>From age</span><input data-i="${i}" data-k="fromAge" inputmode="numeric" value="${r.fromAge}">
+          <div class="money"><input data-i="${i}" data-k="amount" inputmode="decimal" value="${r.amount}"></div>
+          ${rows.length > 1 ? `<button type="button" class="x" data-del="${i}">✕</button>` : "<i></i>"}</div>`).join("");
+        el.querySelectorAll("#bRows input").forEach((inp) => inp.oninput = () => { rows[inp.dataset.i][inp.dataset.k] = inp.value; });
+        el.querySelectorAll("#bRows [data-del]").forEach((b) => b.onclick = () => { rows.splice(+b.dataset.del, 1); draw(); });
+      };
+      draw();
+      el.querySelector("#bAdd").onclick = () => { rows.push({ fromAge: "", amount: "" }); draw(); };
+      el.querySelector("#bCancel").onclick = closeSheet;
+      el.querySelector("#bForm").onsubmit = (e) => { e.preventDefault(); op({ op: "setAgeBands", bands: rows.map((r) => ({ fromAge: r.fromAge, amount: toPence(r.amount) })) }, "Schedule saved"); };
+    });
+  }
+
   // ---------- sheets ----------
   function sheet(html, color) {
     closeSheet();
@@ -438,6 +527,16 @@
 
       <section class="panel" style="--c:${c.color}">
         <h3>Pocket money</h3>
+        <form id="bdayForm" class="row bday">
+          <label class="field"><span>Birthday</span><input id="bday" type="date" value="${c.birthday || ""}"></label>
+          <button class="ghost" type="submit">Save</button>
+        </form>
+        <label class="check"><input type="checkbox" id="ageMode" ${c.ageBased ? "checked" : ""} ${c.birthday ? "" : "disabled"}> Follow the age schedule</label>
+        ${c.ageBased ? (() => {
+          const nc = nextChange(c);
+          return `<div class="age-now"><div><b>${gbp(rateOn(c, nextPayday()))}</b> a week</div><div class="muted small">Age ${ageOn(c.birthday, todayISO())} now${nc ? ` · rises to <b>${gbp(nc.amount)}</b> on ${longDate(nc.date)} (age ${nc.age})` : ""}</div></div>
+            <p class="muted small">Goes up automatically on birthdays. <a href="#/guide">See the schedule</a>.</p>`;
+        })() : `
         <ul class="rates">
           ${rs.map((r) => `<li class="${r.from === currentFrom ? "now" : r.from < today ? "past" : ""}">
             <span>${r.from === "2000-01-01" ? "From the start" : r.from <= today ? `From ${fmtDate(r.from, { year: "numeric" })}` : `From ${longDate(r.from)}`}</span>
@@ -452,7 +551,7 @@
           </div>
           <button class="primary" type="submit">Set amount</button>
         </form>
-        <p class="muted small">Use a future date for planned rises (like a birthday). Past weeks never change.</p>
+        <p class="muted small">Custom amount instead of the age schedule. Past weeks never change.</p>`}
       </section>
 
       <section class="panel" style="--c:${c.color}">
@@ -477,13 +576,15 @@
         </form>
       </section>`;
 
-    document.getElementById("rateForm").onsubmit = (e) => {
+    document.getElementById("bdayForm").onsubmit = (e) => { e.preventDefault(); op({ op: "setPayMode", childId: c.id, birthday: document.getElementById("bday").value }, "Birthday saved"); };
+    document.getElementById("ageMode").onchange = (e) => op({ op: "setPayMode", childId: c.id, ageBased: e.target.checked }, e.target.checked ? "Now on the age schedule" : "Now on a custom amount");
+    document.getElementById("rateForm")?.addEventListener("submit", (e) => {
       e.preventDefault();
       const amount = toPence(document.getElementById("rAmt").value);
       if (!(amount >= 0)) return toast("Check the amount");
       const from = document.getElementById("rFrom").value;
       op({ op: "addRate", childId: c.id, amount, from }, `${gbp(amount)} a week from ${fmtDate(from)}`);
-    };
+    });
     $app.querySelectorAll(".rates .x").forEach((b) => b.onclick = () => { if (confirm("Remove this amount?")) op({ op: "deleteRate", childId: c.id, from: b.dataset.from }, "Removed"); });
     document.getElementById("nameForm").onsubmit = (e) => { e.preventDefault(); op({ op: "updateChild", id: c.id, name: document.getElementById("cName").value }, "Saved"); };
     document.getElementById("cPhoto").onchange = (e) => uploadPhoto(e.target.files[0], c.id, 700, true);

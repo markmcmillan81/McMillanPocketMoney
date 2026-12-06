@@ -11,7 +11,17 @@ const COLORS = ["#e8664a", "#2a9d8f", "#7b5ea7", "#e9a23b", "#3a7bd5"];
 const EPOCH = "2000-01-01";
 const DEFAULT_RULES = {
   values: ["Be Kind", "Work Hard and Always do Your Best", "Stick to Commitments Made"],
-  rules: ["No Devices at Table", "No Shouting (or Swearing) - Parents Too!", "Dishes Away", "Shoes Neatly Away", "Tidy Room for Cleaners"],
+  rules: ["No Devices at Table", "No Shouting (or Swearing) - Parents Too!", "Dirty Dishes on the Side After Meals", "Shoes Neatly Away", "Tidy Room for Cleaners"],
+};
+// Weekly pocket money by age — each band starts on that birthday
+const DEFAULT_AGE_BANDS = [
+  { fromAge: 7, amount: 500 }, { fromAge: 10, amount: 750 }, { fromAge: 13, amount: 1000 }, { fromAge: 15, amount: 1250 }, { fromAge: 17, amount: 1500 },
+];
+const BIRTHDAYS = { olivia: "2013-01-07", alice: "2014-06-19", maggie: "2019-01-23" };
+const DEFAULT_GUIDE = {
+  kidsPay: ["Sweets and treats", "Outings and café trips with friends", "Non-essential clothes", "Toys, games and hobbies", "Treats and extras for yourself", "Phone upgrades and extras", "Make-up and accessories"],
+  parentsPay: ["Essential clothes and shoes", "School and sports kit", "Basic phone contract", "Family days out", "Getting to school and activities"],
+  ideas: ["Presents for family at birthdays and Christmas — always welcome, never a must", "Save a little each week — 20% is a good start", "Saving up for something bigger is worth it", "When it's gone, it's gone — no top-ups"],
 };
 
 const json = (data, status = 200) =>
@@ -25,8 +35,28 @@ const weekday = (iso) => new Date(iso + "T12:00:00Z").getUTCDay();
 const isDate = (s) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(new Date(s + "T12:00:00Z"));
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 
-// ---- pocket money rates: a list of {from, amount}; the latest one on or before a date applies ----
-const rateOn = (c, d) => [...(c.rates || [])].sort((a, b) => a.from.localeCompare(b.from)).filter((r) => r.from <= d).pop()?.amount || 0;
+// ---- pocket money: by age (default) or a custom list of {from, amount} ----
+const ageOn = (birthday, d) => { const [by, bm, bd] = birthday.split("-").map(Number); const [y, m, dd] = d.split("-").map(Number); return y - by - (m < bm || (m === bm && dd < bd) ? 1 : 0); };
+const bandAmount = (bands, age) => [...bands].sort((a, b) => a.fromAge - b.fromAge).filter((b) => b.fromAge <= age).pop()?.amount || 0;
+function rateOn(c, d, state) {
+  if (c.ageBased && c.birthday && (!c.ageFrom || d >= c.ageFrom)) return bandAmount(state?.ageBands || DEFAULT_AGE_BANDS, ageOn(c.birthday, d));
+  return [...(c.rates || [])].sort((a, b) => a.from.localeCompare(b.from)).filter((r) => r.from <= d).pop()?.amount || 0;
+}
+
+// One-off upgrades to saved data as the app gains features
+function migrate(state) {
+  let changed = false;
+  if (!state.ageBands) { state.ageBands = DEFAULT_AGE_BANDS; changed = true; }
+  if (!state.guide) { state.guide = DEFAULT_GUIDE; changed = true; }
+  if ((state.migrations || 0) < 1) {
+    // Dec 2026: birthdays added and everyone moved onto the age schedule
+    const tomorrow = addDays(todayUK(), 1); // paydays already due stay at the old amounts
+    for (const c of state.children) if (BIRTHDAYS[c.id] && !c.birthday) { c.birthday = BIRTHDAYS[c.id]; c.ageBased = true; c.ageFrom = tomorrow; }
+    if (state.rules) state.rules.rules = state.rules.rules.map((r) => (r.trim().toLowerCase() === "dishes away" ? "Dirty Dishes on the Side After Meals" : r));
+    state.migrations = 1; changed = true;
+  }
+  return changed;
+}
 
 // ---- loans: fixed weekly instalments in stages, then whatever is left is the balloon payment ----
 const loanPaid = (L) => L.payments.reduce((s, p) => s + p.amount, 0);
@@ -55,7 +85,7 @@ function buildLoan({ principal, start, stages, paidCount = 0, note = "", borrowe
 // ---- the starting position (used the first time the app runs) ----
 function fresh() {
   const today = todayUK();
-  const kid = (i, name, rates, extra = {}) => ({ id: name.toLowerCase(), name, color: COLORS[i], photoV: 0, paidThrough: today, order: i, rates, ...extra });
+  const kid = (i, name, rates, extra = {}) => ({ id: name.toLowerCase(), name, color: COLORS[i], photoV: 0, paidThrough: today, order: i, rates, birthday: BIRTHDAYS[name.toLowerCase()], ageBased: true, ...extra });
   const children = [
     // Olivia: £13 a week; borrowed £100 — £6 a week for 10 weeks from the first Saturday after 1 Oct 2026, then £1 a week for 16 weeks, then the balloon.
     // Repayments that fell due before the app started are counted as already paid.
@@ -67,7 +97,7 @@ function fresh() {
   ];
   const opening = { olivia: 1000, alice: 3000, maggie: 1000 };
   const txns = children.map((c) => ({ id: uid(), childId: c.id, date: today, desc: "Opening balance", amount: opening[c.id], type: "topup", by: "Setup", at: Date.now() }));
-  return { payday: 6, children, txns, familyPhotoV: 0, rules: DEFAULT_RULES };
+  return { payday: 6, children, txns, familyPhotoV: 0, rules: DEFAULT_RULES, ageBands: DEFAULT_AGE_BANDS, guide: DEFAULT_GUIDE, migrations: 1 };
 }
 
 // Add any weekly pocket money (and loan repayments) that have fallen due since we last looked.
@@ -80,7 +110,7 @@ function catchUp(state) {
     while (d < today && guard++ < 800) {
       d = addDays(d, 1);
       if (weekday(d) !== state.payday) continue;
-      const rate = rateOn(c, d);
+      const rate = rateOn(c, d, state);
       if (rate > 0) state.txns.push({ id: uid(), childId: c.id, date: d, desc: "Pocket money", amount: rate, type: "allowance", by: "Auto", at: Date.now() });
       const L = c.loan;
       if (L && d >= L.start) {
@@ -203,6 +233,36 @@ function applyOp(state, body, ctx) {
       state.children.push({ id: uid(), name, color: COLORS[state.children.length % COLORS.length], photoV: 0, paidThrough: todayUK(), order: state.children.length, rates: [{ from: EPOCH, amount: Math.max(0, cleanMoney(body.weekly) || 0) }] });
       return;
     }
+    case "setPayMode": {
+      const c = child(body.childId);
+      if (body.birthday !== undefined) { if (body.birthday && !isDate(body.birthday)) throw new Error("Check the birthday"); c.birthday = body.birthday || undefined; }
+      if (body.ageBased !== undefined) {
+        if (body.ageBased && !c.birthday) throw new Error("Add a birthday first");
+        if (!!body.ageBased !== !!c.ageBased) {
+          const tomorrow = addDays(todayUK(), 1);
+          if (body.ageBased) c.ageFrom = tomorrow;
+          // keep past weeks as they were by ending the age schedule from tomorrow
+          else c.rates = [...(c.rates || []).filter((r) => r.from < tomorrow), { from: tomorrow, amount: rateOn(c, tomorrow, state) }];
+        }
+        c.ageBased = !!body.ageBased;
+        // switching to custom: start the custom list from what they get now
+        if (!c.ageBased && !(c.rates || []).length) c.rates = [{ from: EPOCH, amount: 0 }];
+        if (!c.ageBased) delete c.ageFrom;
+      }
+      return;
+    }
+    case "setAgeBands": {
+      const bands = (body.bands || []).map((b) => ({ fromAge: Math.round(Number(b.fromAge)), amount: cleanMoney(b.amount) }))
+        .filter((b) => b.fromAge >= 0 && b.fromAge <= 25 && b.amount !== null && b.amount >= 0);
+      if (!bands.length) throw new Error("Add at least one age band");
+      state.ageBands = bands.sort((a, b) => a.fromAge - b.fromAge);
+      return;
+    }
+    case "setGuide": {
+      const list = (a) => (Array.isArray(a) ? a : []).map((x) => cleanText(x, 120)).filter(Boolean).slice(0, 20);
+      state.guide = { kidsPay: list(body.kidsPay), parentsPay: list(body.parentsPay), ideas: list(body.ideas) };
+      return;
+    }
     case "setRules": {
       const list = (a) => (Array.isArray(a) ? a : []).map((x) => cleanText(x, 120)).filter(Boolean).slice(0, 20);
       state.rules = { values: list(body.values), rules: list(body.rules) };
@@ -229,8 +289,9 @@ async function updateOnce(store, fn) {
     if (attempt) await new Promise((r) => setTimeout(r, 40 + Math.random() * 120 * attempt));
     const got = await store.getWithMetadata(STATE_KEY, { type: "json" });
     const state = got?.data || fresh();
+    const migrated = migrate(state);
     const changed = fn(state);
-    if (changed === false && got) return state;
+    if (changed === false && !migrated && got) return state;
     const res = got ? await store.setJSON(STATE_KEY, state, { onlyIfMatch: got.etag }) : await store.setJSON(STATE_KEY, state, { onlyIfNew: true });
     if (res?.modified !== false) return state;
   }
@@ -240,7 +301,7 @@ async function updateOnce(store, fn) {
 // Parents see the whole family and can change things; each child sees only themselves (and the Family Rules), read-only.
 function view(state, who) {
   const strip = ({ pinHash, ...c }) => c;
-  const base = { ...state, rules: state.rules || DEFAULT_RULES, role: who.role, me: who.user, myName: who.name };
+  const base = { ...state, rules: state.rules || DEFAULT_RULES, guide: state.guide || DEFAULT_GUIDE, ageBands: state.ageBands || DEFAULT_AGE_BANDS, role: who.role, me: who.user, myName: who.name };
   if (who.role === "parent") return { ...base, children: state.children.map(strip) };
   return { ...base, children: state.children.filter((c) => c.id === who.user).map(strip), txns: state.txns.filter((t) => t.childId === who.user) };
 }
