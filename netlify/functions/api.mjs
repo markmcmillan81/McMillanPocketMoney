@@ -19,8 +19,8 @@ const DEFAULT_AGE_BANDS = [
 ];
 const BIRTHDAYS = { olivia: "2013-01-07", alice: "2014-06-19", maggie: "2019-01-23" };
 const DEFAULT_GUIDE = {
-  kidsPay: ["Sweets and treats", "Outings and café trips with friends", "Non-essential clothes", "Toys, games and hobbies", "Treats and extras for yourself", "Phone upgrades and extras", "Make-up and accessories"],
-  parentsPay: ["Essential clothes and shoes", "School and sports kit", "Basic phone contract", "Family days out", "Getting to school and activities"],
+  kidsPay: ["Sweets and treats", "Outings and café trips with friends", "Toys, games and hobbies", "Treats and extras for yourself", "Phone upgrades and extras", "Upgrades and favourites — fancy skincare, make-up and accessories"],
+  parentsPay: ["Clothes and shoes — essentials plus some nice ones", "Basic toiletries, skincare and make-up", "School and sports kit", "Basic phone contract", "Family days out", "Getting to school and activities"],
   ideas: ["Presents for family at birthdays and Christmas — always welcome, never a must", "Save a little each week — 20% is a good start", "Saving up for something bigger is worth it", "When it's gone, it's gone — no top-ups"],
 };
 
@@ -54,6 +54,14 @@ function migrate(state) {
     for (const c of state.children) if (BIRTHDAYS[c.id] && !c.birthday) { c.birthday = BIRTHDAYS[c.id]; c.ageBased = true; c.ageFrom = tomorrow; }
     if (state.rules) state.rules.rules = state.rules.rules.map((r) => (r.trim().toLowerCase() === "dishes away" ? "Dirty Dishes on the Side After Meals" : r));
     state.migrations = 1; changed = true;
+  }
+  if (state.migrations < 2 && state.guide) {
+    // Dec 2026: clothes covered by Mum & Dad; kids pay for upgrades beyond the basics
+    const g = state.guide;
+    g.kidsPay = g.kidsPay.filter((x) => x !== "Non-essential clothes").map((x) => (x === "Make-up and accessories" ? "Upgrades and favourites — fancy skincare, make-up and accessories" : x));
+    g.parentsPay = g.parentsPay.map((x) => (x === "Essential clothes and shoes" ? "Clothes and shoes — essentials plus some nice ones" : x));
+    if (!g.parentsPay.some((x) => /toiletries|skincare/i.test(x))) g.parentsPay.splice(1, 0, "Basic toiletries, skincare and make-up");
+    state.migrations = 2; changed = true;
   }
   return changed;
 }
@@ -97,7 +105,7 @@ function fresh() {
   ];
   const opening = { olivia: 1000, alice: 3000, maggie: 1000 };
   const txns = children.map((c) => ({ id: uid(), childId: c.id, date: today, desc: "Opening balance", amount: opening[c.id], type: "topup", by: "Setup", at: Date.now() }));
-  return { payday: 6, children, txns, familyPhotoV: 0, rules: DEFAULT_RULES, ageBands: DEFAULT_AGE_BANDS, guide: DEFAULT_GUIDE, migrations: 1 };
+  return { payday: 6, children, txns, familyPhotoV: 0, rules: DEFAULT_RULES, ageBands: DEFAULT_AGE_BANDS, guide: DEFAULT_GUIDE, migrations: 2 };
 }
 
 // Add any weekly pocket money (and loan repayments) that have fallen due since we last looked.
