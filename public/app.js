@@ -200,7 +200,7 @@
     el.querySelector(".sheet").classList.add("pin-sheet");
     const $dots = el.querySelector("#dots");
     const draw = (err) => {
-      $dots.innerHTML = pin.length ? [...pin].map(() => "<i></i>").join("") : `<span class="muted">· · · ·</span>`;
+      $dots.innerHTML = pin.length ? [...pin].map(() => "<i></i>").join("") : "";
       $dots.classList.toggle("shake", !!err);
     };
     const submit = async () => {
